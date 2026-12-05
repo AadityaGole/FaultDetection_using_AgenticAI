@@ -14,6 +14,7 @@ __pycache__/
 
 # Virtual environments
 .venv/
+.venv-bfcl/
 venv/
 env/
 ENV/
@@ -24,12 +25,22 @@ ENV/
 .coverage
 htmlcov/
 .mypy_cache/
+**/pytest-report.xml
+**/junit-report.xml
 
 # Experiment runs, evaluation artifacts & logs
 runs/
+runs_*/
 *.log
 temp_logs/
 downloaded_files/
+modifed pipeline/
+
+# BFCL downloaded data and generated evaluation output
+bfcl_data/
+bfcl_eval/result/
+bfcl_eval/score/
+bfcl_eval/.cache/
 
 # Benchmark runtime output artifacts
 *.pkl

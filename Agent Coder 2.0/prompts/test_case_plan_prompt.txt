@@ -1,0 +1,19 @@
+Plan a compact set of observable test cases for the programming task below.
+
+Task:
+{task_text}
+
+Entry point:
+{entry_point}
+
+Requirement analysis:
+{requirements_summary}
+
+Rules:
+- This is a test plan, not executable code.
+- Derive each case only from the task and requirement analysis.
+- Include expected outcomes only when justified by the task.
+- Cover normal behavior and relevant boundary/edge cases.
+- Do not guess unstated behavior or use reference solutions or hidden benchmark tests.
+- Write concise case descriptions with inputs, expected observable result, and purpose.
+- Return only the test plan.

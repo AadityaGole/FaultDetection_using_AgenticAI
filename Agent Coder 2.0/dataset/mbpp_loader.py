@@ -34,15 +34,6 @@ class MBPPProblem:
 def _extract_entry_point(raw: dict[str, Any]) -> str | None:
     if raw.get("entry_point"):
         return str(raw["entry_point"])
-    import re
-    for test in raw.get("test_list") or []:
-        m = re.search(r"assert\s+([a-zA-Z_]\w*)\s*\(", test)
-        if m:
-            return m.group(1)
-    code = raw.get("code") or ""
-    m = re.search(r"def\s+([a-zA-Z_]\w*)\s*\(", code)
-    if m:
-        return m.group(1)
     return None
 
 

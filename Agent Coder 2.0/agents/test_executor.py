@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 import tempfile
 import os
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Sequence
-
-from dataset.mbpp_loader import MBPPProblem
-from evaluation.bigcodebench_evaluator import parse_unittest_output
 
 
 @dataclass
@@ -21,6 +20,7 @@ class ExecutionSection:
     failures: list[dict[str, Any]] | None = None
     stdout: str = ""
     stderr: str = ""
+    junit_xml: str = ""
 
 
 @dataclass
@@ -44,50 +44,195 @@ class BenchmarkExecutor:
         self.timeout_seconds = timeout_seconds
 
     @staticmethod
-    def _compile_bundle(code: str, label: str) -> tuple[bool, str | None]:
+    def _collect_top_level_assertions(tests: str) -> str:
+        """Turn legacy module-level assertions into a pytest-collected test."""
         try:
-            compile(code, f"<{label}>", "exec")
-            return True, None
-        except SyntaxError as exc:
-            return False, f"{label} SyntaxError: {exc.msg} (line {exc.lineno}, column {exc.offset})"
-        except Exception as exc:  # pragma: no cover - defensive
-            return False, f"{label} compile error: {type(exc).__name__}: {exc}"
+            tree = ast.parse(tests)
+        except SyntaxError:
+            return tests
 
-    def _run(
-        self,
-        code: str,
-        entry_point: str | None = None,
-        implementation: str = "",
-        python_paths: Sequence[Path] = (),
-    ) -> tuple[int | None, str, str, bool]:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "test_bundle.py"
-            path.write_text(code, encoding="utf-8")
-            if entry_point and implementation:
-                try:
-                    (Path(tmpdir) / f"{entry_point}.py").write_text(implementation, encoding="utf-8")
-                except Exception:
-                    pass
-            env = os.environ.copy()
-            if python_paths:
-                existing_pythonpath = env.get("PYTHONPATH", "")
-                paths = [str(path.resolve()) for path in python_paths]
-                if existing_pythonpath:
-                    paths.append(existing_pythonpath)
-                env["PYTHONPATH"] = os.pathsep.join(paths)
+        assertions = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.Assert)
+        ]
+        if not assertions:
+            return tests
+
+        lines = tests.splitlines()
+        assertion_lines = {
+            line_number
+            for node in assertions
+            for line_number in range(node.lineno, node.end_lineno + 1)
+        }
+        remaining_lines = [
+            line for index, line in enumerate(lines, start=1)
+            if index not in assertion_lines
+        ]
+        assertion_source = [
+            ast.get_source_segment(tests, node)
+            for node in assertions
+        ]
+        collected_assertions = "\n".join(
+            "    " + line
+            for source in assertion_source
+            if source is not None
+            for line in source.splitlines()
+        )
+        if not collected_assertions:
+            return tests
+        module_source = "\n".join(remaining_lines).rstrip()
+        return (
+            module_source
+            + "\n\n\ndef test_generated_module_assertions():\n"
+            + collected_assertions
+            + "\n"
+        )
+
+    @staticmethod
+    def _pytest_result(
+        junit_path: Path,
+        *,
+        returncode: int | None,
+        stdout: str,
+        stderr: str,
+        timed_out: bool,
+        label: str,
+    ) -> tuple[ExecutionSection, str | None]:
+        junit_xml = (
+            junit_path.read_text(encoding="utf-8")
+            if junit_path.is_file()
+            else ""
+        )
+        failures: list[dict[str, Any]] = []
+        passed = 0
+        failed = 0
+        if junit_xml:
             try:
-                completed = subprocess.run(
-                    [sys.executable, str(path)],
-                    capture_output=True,
-                    text=True,
-                    timeout=self.timeout_seconds,
-                    check=False,
-                    cwd=tmpdir,
-                    env=env,
+                root = ET.fromstring(junit_xml)
+            except ET.ParseError as exc:
+                failed += 1
+                failures.append(
+                    {
+                        "test": label,
+                        "message": f"pytest produced invalid JUnit XML: {exc}",
+                        "details": stderr,
+                    }
                 )
-                return completed.returncode, completed.stdout, completed.stderr, False
-            except subprocess.TimeoutExpired as exc:
-                return None, exc.stdout or "", exc.stderr or "Timed out", True
+            else:
+                for case in root.iter("testcase"):
+                    failure = case.find("failure")
+                    error = case.find("error")
+                    skipped = case.find("skipped")
+                    if failure is not None or error is not None:
+                        failed += 1
+                        result = failure if failure is not None else error
+                        failures.append(
+                            {
+                                "test": case.get("classname", "") + "::" + case.get("name", ""),
+                                "message": result.get("message", "") if result is not None else "",
+                                "details": result.text if result is not None else "",
+                            }
+                        )
+                    elif skipped is None:
+                        passed += 1
+
+        if returncode == 5:
+            failed += 1
+            failures.append(
+                {
+                    "test": label,
+                    "message": "pytest collected no tests.",
+                    "details": stderr,
+                }
+            )
+        elif timed_out and not failures:
+            failed += 1
+            failures.append(
+                {
+                    "test": label,
+                    "message": "pytest execution timed out.",
+                    "details": stderr,
+                }
+            )
+        elif returncode not in (0, 1, 2, 3, 4, 5, None) and not failures:
+            failed += 1
+            failures.append(
+                {
+                    "test": label,
+                    "message": f"pytest exited with code {returncode}.",
+                    "details": stderr,
+                }
+            )
+        elif returncode not in (0, None) and not failures:
+            failed += 1
+            failures.append(
+                {
+                    "test": label,
+                    "message": f"pytest failed before reporting test results (exit {returncode}).",
+                    "details": stderr,
+                }
+            )
+
+        section = ExecutionSection(
+            passed=passed,
+            failed=failed,
+            failures=failures,
+            stdout=stdout,
+            stderr=stderr,
+            junit_xml=junit_xml,
+        )
+        error = None
+        if timed_out:
+            error = "Timed out"
+        elif failed:
+            error = stderr or stdout or f"pytest exited with code {returncode}."
+        return section, error
+
+    def _run_pytest(
+        self,
+        *,
+        directory: Path,
+        test_path: Path,
+        junit_path: Path,
+        python_paths: Sequence[Path],
+    ) -> tuple[int | None, str, str, bool]:
+        env = os.environ.copy()
+        existing_pythonpath = env.get("PYTHONPATH", "")
+        paths = [str(path.resolve()) for path in python_paths]
+        if existing_pythonpath:
+            paths.append(existing_pythonpath)
+        if paths:
+            env["PYTHONPATH"] = os.pathsep.join(paths)
+        try:
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-o",
+                    "addopts=",
+                    "--junitxml",
+                    str(junit_path),
+                    str(test_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=self.timeout_seconds,
+                check=False,
+                cwd=directory,
+                env=env,
+            )
+            return completed.returncode, completed.stdout, completed.stderr, False
+        except subprocess.TimeoutExpired as exc:
+            stdout = exc.stdout or ""
+            stderr = exc.stderr or "pytest execution timed out."
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode("utf-8", errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            return None, stdout, stderr, True
 
     def _execute_suite(
         self,
@@ -95,7 +240,6 @@ class BenchmarkExecutor:
         label: str,
         implementation: str,
         tests: str,
-        auto_caller: str,
         entry_point: str | None,
         python_paths: Sequence[Path],
     ) -> tuple[ExecutionSection, str | None, bool]:
@@ -113,50 +257,34 @@ class BenchmarkExecutor:
                 False,
             )
 
-        bundle = implementation + "\n\n" + tests + auto_caller
-        compiled, compile_error = self._compile_bundle(bundle, label)
-        if not compiled:
-            error = compile_error or f"{label} bundle failed to compile."
-            return (
-                ExecutionSection(
-                    failed=1,
-                    failures=[{"stderr": error, "stdout": ""}],
-                    stderr=error,
-                ),
-                error,
-                False,
+        tests = self._collect_top_level_assertions(tests)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            test_path = directory / f"{label}.py"
+            junit_path = directory / f"{label}-junit.xml"
+            if entry_point and entry_point.isidentifier() and implementation.strip():
+                (directory / f"{entry_point}.py").write_text(
+                    implementation, encoding="utf-8"
+                )
+                import_candidate = f"from {entry_point} import *\n\n"
+            else:
+                import_candidate = implementation + "\n\n"
+            test_path.write_text(import_candidate + tests, encoding="utf-8")
+            returncode, stdout, stderr, timed_out = self._run_pytest(
+                directory=directory,
+                test_path=test_path,
+                junit_path=junit_path,
+                python_paths=python_paths,
             )
-
-        return_code, stdout, stderr, timed_out = self._run(
-            bundle,
-            entry_point=entry_point,
-            implementation=implementation,
-            python_paths=python_paths,
-        )
-        total, passed = parse_unittest_output(stderr)
-        if total > 0:
-            failed = total - passed
-        else:
-            passed = 1 if return_code == 0 else 0
-            failed = 0 if return_code == 0 else 1
-        failures = (
-            []
-            if failed == 0
-            else [{"stderr": stderr or f"{label} process exited with code {return_code}.", "stdout": stdout}]
-        )
-        runtime_error = (
-            stderr or f"{label} process exited with code {return_code}."
-            if return_code not in (0, None)
-            else None
-        )
-        section = ExecutionSection(
-            passed=passed,
-            failed=failed,
-            failures=failures,
-            stdout=stdout,
-            stderr=stderr,
-        )
-        return section, runtime_error, timed_out
+            section, runtime_error = self._pytest_result(
+                junit_path,
+                returncode=returncode,
+                stdout=stdout,
+                stderr=stderr,
+                timed_out=timed_out,
+                label=label,
+            )
+            return section, runtime_error, timed_out
 
     def execute(
         self,
@@ -167,27 +295,10 @@ class BenchmarkExecutor:
         entry_point: str | None = None,
         python_paths: Sequence[Path] = (),
     ) -> ExecutionReport:
-        auto_caller = """
-
-if __name__ == '__main__':
-    import unittest, sys
-    suite = unittest.TestSuite()
-    loader = unittest.TestLoader()
-    for _k, _v in list(globals().items()):
-        if isinstance(_v, type) and issubclass(_v, unittest.TestCase) and _v is not unittest.TestCase:
-            suite.addTests(loader.loadTestsFromTestCase(_v))
-        elif _k.startswith('test_') and callable(_v):
-            suite.addTest(unittest.FunctionTestCase(_v))
-    if suite.countTestCases() > 0:
-        runner = unittest.TextTestRunner(stream=sys.stderr, verbosity=1)
-        result = runner.run(suite)
-        sys.exit(0 if result.wasSuccessful() else 1)
-"""
         unit_section, unit_error, unit_timeout = self._execute_suite(
             label="unit_tests",
             implementation=implementation,
             tests=unit_tests,
-            auto_caller=auto_caller,
             entry_point=entry_point,
             python_paths=python_paths,
         )
@@ -195,7 +306,6 @@ if __name__ == '__main__':
             label="property_tests",
             implementation=implementation,
             tests=property_tests or "",
-            auto_caller=auto_caller,
             entry_point=entry_point,
             python_paths=python_paths,
         )

@@ -29,6 +29,7 @@ class ProgrammerAgent:
         analysis: RequirementAnalysis,
         *,
         formal_spec: dict[str, Any] | None = None,
+        test_case_plan: str = "",
         previous_code: str | None = None,
         feedback: dict[str, Any] | None = None,
     ) -> CodeGenerationResult:
@@ -39,6 +40,7 @@ class ProgrammerAgent:
             entry_point=entry_point,
             analysis_summary=analysis.summary,
             formal_spec=formal_spec or {},
+            test_case_plan=test_case_plan,
             previous_code=previous_code or "",
             feedback=feedback or {},
         )

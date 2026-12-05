@@ -22,8 +22,9 @@ class APIBankCallAgent:
 
     def generate(
         self,
-        problem: Any,
+        prompt: str,
         requirements: RequirementAnalysis,
+        test_case_plan: str = "",
     ) -> GeneratedAPICall:
         response = self.client.chat(
             messages=[
@@ -38,9 +39,11 @@ class APIBankCallAgent:
                 ChatMessage(
                     role="user",
                     content=(
-                        f"{problem.prompt}\n\n"
+                        f"{prompt}\n\n"
                         "Requirement analysis:\n"
                         f"{requirements.summary}\n\n"
+                        "Pre-code test-case plan:\n"
+                        f"{test_case_plan}\n\n"
                         "Return the call using the dataset's exact format: "
                         "[ApiName(parameter='value')]."
                     ),

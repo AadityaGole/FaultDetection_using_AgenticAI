@@ -12,6 +12,9 @@ Requirement analysis summary:
 Formal specification (if available):
 {formal_spec}
 
+Pre-code test-case plan:
+{test_case_plan}
+
 Previous code, if any:
 {previous_code}
 
@@ -19,7 +22,7 @@ Feedback from prior run, if any:
 {feedback}
 
 Your objective:
-Implement the behavior requested by the task and the requirement analysis. Do not guess missing functionality. Use only the task description, requirement summary, and formal spec as evidence.
+Implement the behavior requested by the task, requirement analysis, and pre-code test-case plan. Do not guess missing functionality. Use only the task description, requirement summary, test-case plan, and formal spec as evidence.
 
 Critical API-tool rule:
 If the task describes a tool or API call (for example an API-Bank dialogue request), do NOT emit a bare expression like `[ModifyRegistration(...)]` or a list literal. Instead, define a valid Python function with the exact entry point name and return the API request as a string in the required format. Example pattern:

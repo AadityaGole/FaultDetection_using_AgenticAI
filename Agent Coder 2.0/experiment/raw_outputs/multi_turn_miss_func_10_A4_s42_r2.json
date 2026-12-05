@@ -1,0 +1,133 @@
+{
+  "task_id": "multi_turn_miss_func_10",
+  "arm": "A4",
+  "seed": 42,
+  "round": 2,
+  "no_op": true,
+  "noop_reason": "No superficial property failures",
+  "llm_calls": 0,
+  "bfcl_passed": false,
+  "applied_patches": [],
+  "tokens": {
+    "prompt": 0,
+    "completion": 0,
+    "total": 0
+  },
+  "repaired_trajectory": [
+    [
+      [
+        {
+          "mkdir": "{\"dir_name\":\"Projects\"}"
+        }
+      ],
+      "I have successfully created the new directory named 'Projects' in your workspace folder."
+    ],
+    [
+      [
+        {
+          "find": "{}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"workspace\"}"
+        }
+      ],
+      [
+        {
+          "ls": "{}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"source\":\"proposal.docx\",\"destination\":\"../Projects/final_proposal_2024\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"source\":\"proposal.docx\",\"destination\":\"final_proposal_2024\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"..\"}"
+        }
+      ],
+      [
+        {
+          "find": "{}"
+        }
+      ],
+      [
+        {
+          "mv": "{\"destination\":\"Projects\",\"source\":\"workspace/final_proposal_2024\"}"
+        }
+      ],
+      [
+        {
+          "mv": "{\"destination\":\"Projects/final_proposal_2024\",\"source\":\"workspace/proposal.docx\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"workspace\"}"
+        }
+      ],
+      [
+        {
+          "mv": "{\"destination\":\"../Projects/final_proposal_2024\",\"source\":\"final_proposal_2024\"}"
+        }
+      ],
+      [
+        {
+          "mv": "{\"source\":\"proposal.docx\",\"destination\":\"final_proposal_2024\"}"
+        }
+      ],
+      [
+        {
+          "rm": "{\"file_name\":\"final_proposal_2024\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"destination\":\"final_proposal_2024\",\"source\":\"proposal.docx\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"..\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"source\":\"workspace/proposal.docx\",\"destination\":\"Projects\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"workspace\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"destination\":\"../Projects\",\"source\":\"proposal.docx\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"..\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"source\":\"Projects\",\"destination\":\"workspace/final_proposal_2024\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"workspace\"}"
+        }
+      ]
+    ]
+  ]
+}

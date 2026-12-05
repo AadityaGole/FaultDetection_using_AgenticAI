@@ -1,0 +1,136 @@
+{
+  "task_id": "multi_turn_long_context_10",
+  "arm": "A1",
+  "seed": 44,
+  "round": 2,
+  "no_op": true,
+  "noop_reason": "All property tests passed",
+  "llm_calls": 0,
+  "bfcl_passed": false,
+  "applied_patches": [],
+  "tokens": {
+    "prompt": 0,
+    "completion": 0,
+    "total": 0
+  },
+  "repaired_trajectory": [
+    [
+      [
+        {
+          "mkdir": "{\"dir_name\":\"Projects\"}"
+        }
+      ],
+      "I have successfully created the new directory named 'Projects' in your workspace folder."
+    ],
+    [
+      [
+        {
+          "find": "{}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"workspace\"}"
+        }
+      ],
+      [
+        {
+          "ls": "{}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"..\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"source\":\"workspace/proposal.docx\",\"destination\":\"Projects/final_proposal_2024.docx\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"workspace\"}"
+        }
+      ],
+      [
+        {
+          "pwd": "{}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"destination\":\"../Projects/final_proposal_2024.docx\",\"source\":\"proposal.docx\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"source\":\"proposal.docx\",\"destination\":\"final_proposal_2024.docx\"}"
+        }
+      ],
+      [
+        {
+          "mv": "{\"destination\":\"../Projects/final_proposal_2024.docx\",\"source\":\"final_proposal_2024.docx\"}"
+        }
+      ],
+      [
+        {
+          "mv": "{\"source\":\"final_proposal_2024.docx\",\"destination\":\"../final_proposal_2024.docx\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"..\"}"
+        }
+      ],
+      [
+        {
+          "mv": "{\"source\":\"workspace/proposal.docx\",\"destination\":\"Projects/final_proposal_2024.docx\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"workspace\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"destination\":\"proposal_copy.docx\",\"source\":\"proposal.docx\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"..\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"destination\":\"Projects/final_proposal_2024.docx\",\"source\":\"workspace/proposal_copy.docx\"}"
+        }
+      ],
+      [
+        {
+          "cd": "{\"folder\":\"workspace\"}"
+        }
+      ],
+      [
+        {
+          "mv": "{\"destination\":\"final_proposal_2024.docx\",\"source\":\"proposal.docx\"}"
+        }
+      ],
+      [
+        {
+          "cp": "{\"source\":\"proposal.docx\",\"destination\":\"final_proposal_2024.docx\"}"
+        }
+      ],
+      [
+        {
+          "rm": "{\"file_name\":\"proposal_copy.docx\"}"
+        },
+        {
+          "cd": "{\"folder\": \"Projects\"}"
+        }
+      ]
+    ]
+  ]
+}

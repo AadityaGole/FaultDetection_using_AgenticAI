@@ -3,31 +3,37 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from agents.programmer_agent import ProgrammerAgent
+from agents.programmer_agent import CodeGenerationResult, ProgrammerAgent
 from agents.property_test_agent import PropertyTestAgent
-from agents.requirement_analyzer import RequirementAnalyzer
-from agents.test_executor import BenchmarkExecutor
-from agents.unit_test_agent import UnitTestAgent
+from agents.requirement_analyzer import RequirementAnalysis, RequirementAnalyzer
+from agents.pre_code_test_planner import PlannedTestCases, PreCodeTestPlanner
+from agents.test_executor import BenchmarkExecutor, ExecutionReport, ExecutionSection
+from agents.unit_test_agent import GeneratedUnitTests, UnitTestAgent
 from api_bank_direct_runner import run_api_bank_direct
 from config import AppConfig
 from dataset.api_bank_loader import api_bank_cache_dir, load_api_bank
 from dataset.bigcodebench_loader import load_bigcodebench
 from dataset.ds1000_loader import load_ds1000
-from dataset.mbpp_loader import load_mbpp, sanitize_for_generation
+from dataset.generation import for_generation
+from dataset.mbpp_loader import load_mbpp
 from evaluation.api_bank_evaluator import evaluate_api_bank
 from evaluation.bigcodebench_evaluator import evaluate_bigcodebench, parse_unittest_output
 from evaluation.ds1000_evaluator import evaluate_ds1000
 from evaluation.evaluator import evaluate_mbpp
-from formal_spec.adapter import FormalSpecAdapter
+from formal_spec.adapter import FormalSpecAdapter, FormalSpecAdapterResult
+from formal_spec.pipeline import FormalSpecResult, FormalSpecStageArtifacts
 from llm.client import build_llm_client
 from utils.artifact_manager import ArtifactManager
 from utils.logging_utils import setup_logging
+
+GENERIC_PIPELINE_VERSION = 3
 
 
 def parse_args() -> argparse.Namespace:
@@ -43,6 +49,7 @@ def parse_args() -> argparse.Namespace:
             "bigcodebench-instruct",
             "bigcodebench_instruct",
             "bigcodebend-instruct",
+            "bfcl",
         ],
         default="mbpp",
     )
@@ -64,6 +71,38 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", default=None)
     parser.add_argument("--test-timeout-seconds", type=int, default=None)
     parser.add_argument("--resume", action="store_true", help="Resume from previously evaluated tasks")
+    parser.add_argument(
+        "--bfcl-categories",
+        nargs="+",
+        choices=[
+            "multi_turn_base",
+            "multi_turn_miss_func",
+            "multi_turn_miss_param",
+            "multi_turn_long_context",
+        ],
+        default=[
+            "multi_turn_base",
+            "multi_turn_miss_func",
+            "multi_turn_miss_param",
+            "multi_turn_long_context",
+        ],
+        help="BFCL mock-backed multi-turn categories to run",
+    )
+    parser.add_argument(
+        "--bfcl-python",
+        default=None,
+        help="Python executable in the isolated environment with the pinned bfcl-eval dependency",
+    )
+    parser.add_argument(
+        "--enable-repair",
+        action="store_true",
+        help="Enable single-shot trajectory repair from property test feedback",
+    )
+    parser.add_argument(
+        "--repair-model",
+        default=None,
+        help="LLM model used for trajectory repair",
+    )
     parser.add_argument(
         "--workers",
         type=int,
@@ -264,8 +303,48 @@ def run_single_task(problem: Any, config: AppConfig, artifact_manager: ArtifactM
     logger = setup_logging()
     task_id = getattr(problem, "task_id", 0)
     problem_dir = artifact_manager.task_dir(task_id)
+    generation_problem = for_generation(problem)
+    generation_payload = generation_problem.generation_view()
+    fingerprint_input = {
+        "pipeline_version": GENERIC_PIPELINE_VERSION,
+        "dataset": config.dataset_name,
+        "mode": mode,
+        "task": generation_payload,
+        "models": {
+            stage: config.resolve_model(stage)
+            for stage in ("code_generation", "formal_spec", "unit_test", "property_test")
+        },
+        "test_timeout_seconds": config.test_timeout_seconds,
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(fingerprint_input, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    checkpoint_path = problem_dir / "task_checkpoint.json"
 
-    if resume and (problem_dir / "final" / "evaluation_results.json").exists():
+    checkpoint: dict[str, Any] = {}
+    if resume and checkpoint_path.exists():
+        try:
+            saved_checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Unable to read task %s checkpoint (%s); starting from the first stage", task_id, exc)
+        else:
+            if saved_checkpoint.get("fingerprint") == fingerprint:
+                checkpoint = saved_checkpoint
+                completed_stages = checkpoint.get("completed_stages")
+                if not isinstance(completed_stages, list) or any(
+                    not isinstance(stage, str) for stage in completed_stages
+                ):
+                    logger.warning("Task %s has an invalid stage list; rerunning stages without reuse", task_id)
+                    checkpoint["completed_stages"] = []
+            else:
+                logger.info("Resume checkpoint for task %s is incomplete or does not match current inputs; rerunning task", task_id)
+
+    if (
+        resume
+        and checkpoint.get("completed")
+        and (problem_dir / "final" / "evaluation_results.json").exists()
+        and (problem_dir / "final" / "solution.py").exists()
+    ):
         try:
             eval_dict = json.loads((problem_dir / "final" / "evaluation_results.json").read_text(encoding="utf-8"))
             final_code = ""
@@ -275,6 +354,9 @@ def run_single_task(problem: Any, config: AppConfig, artifact_manager: ArtifactM
             test_exec = {}
             if (paths.iteration_dir / "execution_results.json").exists():
                 test_exec = json.loads((paths.iteration_dir / "execution_results.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Unable to read completed task %s artifacts (%s); resuming from stages", task_id, exc)
+        else:
             logger.info("Resuming task %s from existing evaluation (passed=%s)", task_id, eval_dict.get("passed"))
             return {
                 "task_id": task_id,
@@ -284,95 +366,220 @@ def run_single_task(problem: Any, config: AppConfig, artifact_manager: ArtifactM
                 "evaluation": eval_dict,
                 "final_code": final_code,
             }
-        except Exception:
-            pass
 
+    if checkpoint and not checkpoint.get("completed"):
+        logger.info(
+            "Resuming task %s after stages: %s",
+            task_id,
+            ", ".join(checkpoint.get("completed_stages", [])) or "none",
+        )
     logger.info("Running task %s in %s mode (dataset: %s)", task_id, mode, config.dataset_name)
+    checkpoint["fingerprint"] = fingerprint
+    checkpoint["pipeline_version"] = GENERIC_PIPELINE_VERSION
+    checkpoint["completed"] = False
+    checkpoint.setdefault("completed_stages", [])
+    checkpoint.pop("failed_stage", None)
+    checkpoint.pop("error", None)
+    active_stage = "requirement_analysis"
+    artifact_manager.write_json(checkpoint_path, checkpoint)
+
+    def mark_stage_complete(stage: str) -> None:
+        if stage not in checkpoint["completed_stages"]:
+            checkpoint["completed_stages"].append(stage)
+        artifact_manager.write_json(checkpoint_path, checkpoint)
+
+    def is_stage_reusable(stage: str, *artifacts: Path) -> bool:
+        return (
+            resume
+            and stage in checkpoint["completed_stages"]
+            and all(artifact.is_file() for artifact in artifacts)
+        )
 
     requirement_analyzer = RequirementAnalyzer(client=client, model=config.resolve_model("code_generation"))
+    test_case_planner = PreCodeTestPlanner(client=client, model=config.resolve_model("unit_test"))
     programmer = ProgrammerAgent(client=client, model=config.resolve_model("code_generation"))
     unit_test_agent = UnitTestAgent(client=client, model=config.resolve_model("unit_test"))
     property_test_agent = PropertyTestAgent(client=client, model=config.resolve_model("property_test"))
     executor = BenchmarkExecutor(timeout_seconds=config.test_timeout_seconds)
     formal_spec_adapter = FormalSpecAdapter(client=client, config=config)
 
-    generation_payload = problem.generation_view() if hasattr(problem, "generation_view") else sanitize_for_generation(problem)
     artifact_manager.write_json(problem_dir / "problem.json", generation_payload)
 
     formal_spec_result = None
     current_code = ""
-    initial_report = None
-    final_report = None
-    feedback_payload = None
 
     try:
         paths = artifact_manager.iteration_paths(task_id, 0)
 
         # 1. System + User Prompt (Requirement Analysis)
-        analysis = requirement_analyzer.analyze(problem)
-        artifact_manager.write_json(paths.iteration_dir / "requirement_analysis.json", asdict(analysis))
+        analysis_path = paths.iteration_dir / "requirement_analysis.json"
+        if is_stage_reusable("requirement_analysis", analysis_path):
+            analysis = RequirementAnalysis(
+                **json.loads(analysis_path.read_text(encoding="utf-8"))
+            )
+        else:
+            analysis = requirement_analyzer.analyze(generation_problem)
+            artifact_manager.write_json(analysis_path, asdict(analysis))
+        mark_stage_complete(active_stage)
 
-        # 2. Code Generation (Implementation)
-        code_result = programmer.generate(
-            problem,
-            analysis,
-            previous_code=None,
-            feedback=None,
-        )
-        current_code = code_result.code
-        artifact_manager.write_text(paths.iteration_dir / "generated_code.py", current_code)
+        # 2. Plan tests before code generation, using only the solver-facing task.
+        active_stage = "pre_code_test_planning"
+        test_plan_path = paths.unit_tests_dir / "test_case_plan.txt"
+        test_plan_meta_path = paths.unit_tests_dir / "test_case_plan_meta.json"
+        if is_stage_reusable(active_stage, test_plan_path, test_plan_meta_path):
+            test_case_plan = PlannedTestCases(
+                plan=test_plan_path.read_text(encoding="utf-8"),
+                raw_response="",
+                model=json.loads(test_plan_meta_path.read_text(encoding="utf-8"))["model"],
+            )
+        else:
+            test_case_plan = test_case_planner.plan(generation_problem, analysis.summary)
+            artifact_manager.write_text(test_plan_path, test_case_plan.plan)
+            artifact_manager.write_json(test_plan_meta_path, {"model": test_case_plan.model})
+        mark_stage_complete(active_stage)
+
+        # 3. Code Generation (Implementation)
+        active_stage = "code_generation"
+        generated_code_path = paths.iteration_dir / "generated_code.py"
+        if is_stage_reusable(active_stage, generated_code_path):
+            current_code = generated_code_path.read_text(encoding="utf-8")
+            code_result = CodeGenerationResult(
+                code=current_code,
+                raw_response="",
+                model=config.resolve_model("code_generation"),
+            )
+        else:
+            code_result = programmer.generate(
+                generation_problem,
+                analysis,
+                test_case_plan=test_case_plan.plan,
+                previous_code=None,
+                feedback=None,
+            )
+            current_code = code_result.code
+            artifact_manager.write_text(generated_code_path, current_code)
+        mark_stage_complete(active_stage)
 
         # 3. Branching into Testing Tracks:
         # Track A: Unit Test Generator (Testing II)
-        unit_tests = unit_test_agent.generate(
-            problem,
-            implementation_code=current_code,
-            requirements_summary=analysis.summary,
-        )
-        unit_tests_code = unit_tests.code
-        artifact_manager.write_text(paths.unit_tests_dir / "unit_tests.py", unit_tests_code)
-        artifact_manager.write_json(paths.unit_tests_dir / "unit_tests_meta.json", {"model": unit_tests.model})
+        active_stage = "unit_test_generation"
+        unit_tests_path = paths.unit_tests_dir / "unit_tests.py"
+        unit_tests_meta_path = paths.unit_tests_dir / "unit_tests_meta.json"
+        if is_stage_reusable(active_stage, unit_tests_path, unit_tests_meta_path):
+            unit_tests_code = unit_tests_path.read_text(encoding="utf-8")
+            unit_tests = GeneratedUnitTests(
+                code=unit_tests_code,
+                raw_response="",
+                model=json.loads(unit_tests_meta_path.read_text(encoding="utf-8"))["model"],
+            )
+        else:
+            unit_tests = unit_test_agent.generate(
+                generation_problem,
+                implementation_code=current_code,
+                requirements_summary=analysis.summary,
+            )
+            unit_tests_code = unit_tests.code
+            artifact_manager.write_text(unit_tests_path, unit_tests_code)
+            artifact_manager.write_json(unit_tests_meta_path, {"model": unit_tests.model})
+        mark_stage_complete(active_stage)
 
         # Track B: Formal Specification Generation (Testing I) -> Property Based Test Generator (Testing II)
         property_tests_code = ""
         formal_spec_result = None
         if mode == "extended":
-            formal_spec_result = formal_spec_adapter.generate(problem, model=config.resolve_model("formal_spec"))
-            artifact_manager.write_json(paths.formal_spec_dir / "formal_spec.json", formal_spec_result.formal_spec)
-            artifact_manager.write_json(paths.formal_spec_dir / "formal_spec_artifacts.json", {
-                "validation_status": formal_spec_result.validation_status,
-                "validation_errors": formal_spec_result.result.artifacts.validation_errors,
-                "refinement_attempts": formal_spec_result.result.artifacts.refinement_attempts,
-            })
+            active_stage = "formal_specification"
+            formal_spec_path = paths.formal_spec_dir / "formal_spec.json"
+            formal_spec_meta_path = paths.formal_spec_dir / "formal_spec_artifacts.json"
+            if is_stage_reusable(active_stage, formal_spec_path, formal_spec_meta_path):
+                formal_spec = json.loads(formal_spec_path.read_text(encoding="utf-8"))
+                spec_meta = json.loads(formal_spec_meta_path.read_text(encoding="utf-8"))
+                formal_spec_result = FormalSpecAdapterResult(
+                    problem=generation_problem,
+                    result=FormalSpecResult(
+                        task_id=task_id,
+                        problem_text=generation_problem.text,
+                        artifacts=FormalSpecStageArtifacts(
+                            validation_errors=spec_meta["validation_errors"],
+                            refinement_attempts=spec_meta["refinement_attempts"],
+                            validation_status=spec_meta["validation_status"],
+                        ),
+                        final_spec=formal_spec,
+                        raw_responses={},
+                    ),
+                )
+            else:
+                formal_spec_result = formal_spec_adapter.generate(
+                    generation_problem,
+                    model=config.resolve_model("formal_spec"),
+                )
+                artifact_manager.write_json(formal_spec_path, formal_spec_result.formal_spec)
+                artifact_manager.write_json(formal_spec_meta_path, {
+                    "validation_status": formal_spec_result.validation_status,
+                    "validation_errors": formal_spec_result.result.artifacts.validation_errors,
+                    "refinement_attempts": formal_spec_result.result.artifacts.refinement_attempts,
+                })
+            mark_stage_complete(active_stage)
 
-            property_tests = property_test_agent.generate(problem, formal_spec_result.formal_spec)
-            property_tests_code = property_tests.code
-            artifact_manager.write_text(paths.property_tests_dir / "property_tests.py", property_tests_code)
-            artifact_manager.write_json(paths.property_tests_dir / "property_tests_meta.json", {"model": property_tests.model})
+            active_stage = "property_test_generation"
+            property_tests_path = paths.property_tests_dir / "property_tests.py"
+            property_tests_meta_path = paths.property_tests_dir / "property_tests_meta.json"
+            if is_stage_reusable(active_stage, property_tests_path, property_tests_meta_path):
+                property_tests_code = property_tests_path.read_text(encoding="utf-8")
+            else:
+                property_tests = property_test_agent.generate(
+                    generation_problem,
+                    formal_spec_result.formal_spec,
+                )
+                property_tests_code = property_tests.code
+                artifact_manager.write_text(property_tests_path, property_tests_code)
+                artifact_manager.write_json(property_tests_meta_path, {"model": property_tests.model})
+            mark_stage_complete(active_stage)
         else:
             artifact_manager.write_text(paths.property_tests_dir / "property_tests.py", "")
 
         # 4. Test Execution (Testing III)
-        report = executor.execute(
-            implementation=current_code,
-            unit_tests=unit_tests_code,
-            property_tests=property_tests_code if mode == "extended" else None,
-            entry_point=getattr(problem, "entry_point", None),
-        )
-        report_dict = report.to_dict()
-        artifact_manager.write_json(paths.iteration_dir / "execution_results.json", report_dict)
+        active_stage = "test_execution"
+        execution_path = paths.iteration_dir / "execution_results.json"
+        if is_stage_reusable(active_stage, execution_path):
+            report_dict = json.loads(execution_path.read_text(encoding="utf-8"))
+            report = ExecutionReport(
+                unit_tests=ExecutionSection(**report_dict["unit_tests"]),
+                property_tests=ExecutionSection(**report_dict["property_tests"]),
+                runtime_errors=report_dict["runtime_errors"],
+                timeouts=report_dict["timeouts"],
+            )
+        else:
+            report = executor.execute(
+                implementation=current_code,
+                unit_tests=unit_tests_code,
+                property_tests=property_tests_code if mode == "extended" else None,
+                entry_point=getattr(problem, "entry_point", None),
+            )
+            report_dict = report.to_dict()
+            artifact_manager.write_json(execution_path, report_dict)
+        mark_stage_complete(active_stage)
 
         # 5. Final Benchmark Evaluation against Ground Truth (No loop back)
-        evaluation_dict = evaluate_problem(
-            config.dataset_name,
-            problem,
-            current_code,
-            timeout_seconds=config.test_timeout_seconds,
-            test_report=report,
-            include_property_tests=(mode == "extended"),
-        )
-        artifact_manager.write_text(problem_dir / "final" / "solution.py", current_code)
-        artifact_manager.write_json(problem_dir / "final" / "evaluation_results.json", evaluation_dict)
+        active_stage = "benchmark_evaluation"
+        evaluation_path = problem_dir / "final" / "evaluation_results.json"
+        final_code_path = problem_dir / "final" / "solution.py"
+        if is_stage_reusable(active_stage, evaluation_path, final_code_path):
+            evaluation_dict = json.loads(evaluation_path.read_text(encoding="utf-8"))
+            current_code = final_code_path.read_text(encoding="utf-8")
+        else:
+            evaluation_dict = evaluate_problem(
+                config.dataset_name,
+                problem,
+                current_code,
+                timeout_seconds=config.test_timeout_seconds,
+                test_report=report,
+                include_property_tests=(mode == "extended"),
+            )
+            artifact_manager.write_text(final_code_path, current_code)
+            artifact_manager.write_json(evaluation_path, evaluation_dict)
+        mark_stage_complete(active_stage)
+        checkpoint["completed"] = True
+        artifact_manager.write_json(checkpoint_path, checkpoint)
 
         return {
             "task_id": task_id,
@@ -385,6 +592,9 @@ def run_single_task(problem: Any, config: AppConfig, artifact_manager: ArtifactM
 
     except Exception as exc:
         logger.warning("Task %s request failure: %s", task_id, exc)
+        checkpoint["failed_stage"] = active_stage
+        checkpoint["error"] = str(exc)
+        artifact_manager.write_json(checkpoint_path, checkpoint)
         eval_fail = {"passed": False, "error": str(exc)}
         artifact_manager.write_json(problem_dir / "final" / "evaluation_results.json", eval_fail)
         return {
@@ -457,9 +667,29 @@ def main() -> None:
     base_config = AppConfig()
     config = _override_config(base_config, args)
 
-    client = build_llm_client(config)
     artifact_manager = ArtifactManager(config.output_dir, dataset_name=config.artifact_root_name)
 
+    if config.dataset_name == "bfcl":
+        from bfcl_pipeline import run_bfcl_pipeline
+
+        run_bfcl_pipeline(
+            categories=args.bfcl_categories,
+            limit=args.limit,
+            model=config.resolve_model("code_generation"),
+            python_executable=args.bfcl_python,
+            output_dir=artifact_manager.root,
+            api_key=config.kilo_api_key,
+            base_url=config.kilo_base_url,
+            resume=args.resume,
+            formal_spec_model=config.resolve_model("formal_spec"),
+            property_test_model=config.resolve_model("property_test"),
+            test_timeout_seconds=config.test_timeout_seconds,
+            enable_repair=args.enable_repair,
+            repair_model=args.repair_model,
+        )
+        return
+
+    client = build_llm_client(config)
     problems = load_dataset_by_name(config, args)
     if config.dataset_name == "api_bank":
         print(
@@ -508,6 +738,7 @@ def main() -> None:
         accuracy = (passed_count / total * 100.0) if total > 0 else 0.0
 
         summary_payload = {
+            "pipeline_version": GENERIC_PIPELINE_VERSION,
             "dataset": config.dataset_name,
             "mode": args.mode,
             "total": total,
@@ -517,7 +748,7 @@ def main() -> None:
             "failed_requests": failed_requests,
             "results": results,
         }
-        summary_path.write_text(json.dumps(summary_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        artifact_manager.write_json(summary_path, summary_payload)
 
         status_str = "PASSED" if is_passed else "FAILED"
         print(f"[{idx}/{len(problems)}] Task {task_id}: {status_str} | Current: {passed_count}/{total} ({accuracy:.1f}%) | Req Success: {successful_requests}, Failed: {failed_requests}")

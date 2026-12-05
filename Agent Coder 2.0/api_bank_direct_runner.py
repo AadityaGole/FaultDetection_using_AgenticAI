@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 import threading
 import time
 import traceback
@@ -16,6 +15,7 @@ from typing import Any
 from agents.api_bank_call_agent import APIBankCallAgent
 from agents.property_test_agent import PropertyTestAgent
 from agents.requirement_analyzer import RequirementAnalyzer
+from agents.pre_code_test_planner import PreCodeTestPlanner
 from agents.test_executor import BenchmarkExecutor
 from agents.unit_test_agent import UnitTestAgent
 from config import AppConfig
@@ -23,7 +23,7 @@ from dataset.api_bank_loader import APIBankTurn
 from evaluation.api_bank_evaluator import evaluate_api_bank
 from formal_spec.adapter import FormalSpecAdapter
 
-PIPELINE_VERSION = 6
+PIPELINE_VERSION = 8
 
 class RequestPacer:
     """Enforce a shared minimum interval between all outbound model requests."""
@@ -184,7 +184,7 @@ def _property_tests_passed(source: str, section: Any) -> bool:
 
 def _make_test_problem(problem: APIBankTurn) -> APIBankTestProblem:
     return APIBankTestProblem(
-        task_id=str(problem.task_id),
+        task_id="api_bank_task",
         entry_point="evaluate_api_call",
         text=(
             f"API-Bank task and dialogue:\n{problem.prompt}\n\n"
@@ -202,6 +202,15 @@ def _make_test_problem(problem: APIBankTurn) -> APIBankTestProblem:
             "formal specification below to derive Hypothesis properties of the canonical "
             "evaluator. Do not invent API side effects or substitute another evaluator."
         ),
+    )
+
+def _build_test_generation_stub() -> str:
+    return (
+        "def evaluate_api_call(candidate=None):\n"
+        "    \"\"\"Evaluate a candidate API-call string and return an APIBankEvaluationResult. "
+        "With no candidate, evaluate the generated call. "
+        "Inspect result attributes such as passed, api_match, and params_match.\"\"\"\n"
+        "    raise NotImplementedError\n"
     )
 
 def _build_test_harness(problem: APIBankTurn, generated_api_call: str) -> str:
@@ -232,6 +241,7 @@ def _run_task(
     stage_errors: dict[str, str] = {}
     agent_outputs: dict[str, Any] = {}
     generated_api_call = ""
+    test_case_plan = ""
 
     test_problem = _make_test_problem(problem)
     try:
@@ -251,13 +261,31 @@ def _run_task(
         stage_errors["requirement_analysis"] = f"{type(exc).__name__}: {exc}"
 
     try:
+        if requirements is None:
+            raise RuntimeError("Pre-code test planning blocked because requirement analysis failed.")
+        planned_tests = PreCodeTestPlanner(
+            client=limited_client,
+            model=config.resolve_model("unit_test"),
+        ).plan(test_problem, requirements.summary)
+        test_case_plan = planned_tests.plan
+        agent_outputs["pre_code_test_planning"] = {
+            "plan": planned_tests.plan,
+            "raw_response": planned_tests.raw_response,
+            "model": planned_tests.model,
+        }
+    except Exception as exc:
+        stage_errors["pre_code_test_planning"] = f"{type(exc).__name__}: {exc}"
+
+    try:
         if cached_call is None:
             if requirements is None:
                 raise RuntimeError("API-call generation blocked because requirement analysis failed.")
+            if not test_case_plan:
+                raise RuntimeError("API-call generation blocked because pre-code test planning failed.")
             call_result = APIBankCallAgent(
                 client=limited_client,
                 model=model,
-            ).generate(problem, requirements)
+            ).generate(problem.prompt, requirements, test_case_plan)
             generated_api_call = call_result.raw_response
             agent_outputs["api_call_generation"] = {
                 "raw_response": call_result.raw_response,
@@ -312,7 +340,7 @@ def _run_task(
             model=config.resolve_model("unit_test"),
         ).generate(
             test_problem,
-            implementation_code=implementation,
+            implementation_code=_build_test_generation_stub(),
             requirements_summary=(
                 requirements.summary if requirements is not None else ""
             ),
@@ -407,9 +435,11 @@ def _run_task(
     unit_passed = test_results["unit_tests_passed"]
     property_passed = test_results["property_tests_passed"]
     requirements_passed = requirements is not None
+    test_plan_passed = bool(test_case_plan)
     passed = (
         evaluation.passed
         and requirements_passed
+        and test_plan_passed
         and formal_spec_passed
         and unit_passed
         and property_passed
@@ -433,6 +463,7 @@ def _run_task(
         "api_call_status": api_call_status,
         "request_status": request_status,
         "failure_stage": next(iter(stage_errors), None),
+        "pre_code_test_plan_passed": test_plan_passed,
         "generated_api_call": generated_api_call,
         "generated_code": implementation,
         "formal_spec": formal_spec,
@@ -577,6 +608,12 @@ def run_api_bank_direct(
             "requirement_analysis_failures": sum(
                 not result.get("evaluation", {}).get(
                     "requirements_analysis_passed", False
+                )
+                for result in ordered
+            ),
+            "pre_code_test_plan_failures": sum(
+                not result.get("evaluation", {}).get(
+                    "pre_code_test_plan_passed", False
                 )
                 for result in ordered
             ),

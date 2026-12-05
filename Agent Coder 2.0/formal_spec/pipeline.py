@@ -14,8 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from config import AppConfig
-from dataset.mbpp_loader import MBPPProblem
-from llm.client import ChatMessage
+from llm.client import ChatMessage, LLMClientError
 
 
 PROMPT_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -323,6 +322,8 @@ def generate_formal_spec(problem: Any, *, client, model: str, config: AppConfig)
                         raw_responses=raw_responses,
                     )
                 artifacts.validation_errors = errors
+        except LLMClientError:
+            raise
         except Exception as exc:
             artifacts.validation_errors = [str(exc)]
             continue
@@ -351,4 +352,3 @@ def generate_formal_spec(problem: Any, *, client, model: str, config: AppConfig)
         final_spec=fallback,
         raw_responses=raw_responses,
     )
-

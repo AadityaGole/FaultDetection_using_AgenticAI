@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from config import AppConfig
-from dataset.mbpp_loader import MBPPProblem
 from formal_spec.pipeline import FormalSpecResult, generate_formal_spec
 
 
@@ -32,4 +31,3 @@ class FormalSpecAdapter:
     def generate(self, problem: Any, *, model: str) -> FormalSpecAdapterResult:
         result = generate_formal_spec(problem, client=self.client, model=model, config=self.config)
         return FormalSpecAdapterResult(problem=problem, result=result)
-

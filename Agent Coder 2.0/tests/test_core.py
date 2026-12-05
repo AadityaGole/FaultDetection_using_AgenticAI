@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import json
+from io import StringIO
 from pathlib import Path
 
 import pytest
 
 from config import AppConfig
+from agents.bfcl_property_test_agent import BFCLPropertyTestAgent
+from dataset.generation import for_generation
 from api_bank_direct_runner import (
     RequestPacer,
+    _build_test_generation_stub,
     _has_property_evaluator_assertions,
     _has_unit_evaluator_assertions,
+    _make_test_problem,
     _property_tests_passed,
     _strip_api_bank_evaluator_imports,
     _unit_tests_passed,
@@ -23,6 +28,295 @@ from evaluation.bigcodebench_evaluator import evaluate_bigcodebench, parse_unitt
 from agents.test_executor import BenchmarkExecutor
 from llm.client import LLMClientError, OpenAICompatibleLLMClient, build_llm_client
 from utils.artifact_manager import ArtifactManager
+from utils.bfcl_property_tests import (
+    build_property_context,
+    run_property_test_suite,
+    validate_property_test_source,
+)
+from utils.bfcl_json import json_safe_bfcl_value
+from utils.gemini_compat import gemini_compatible_tools
+from utils.terminal_progress import TerminalProgress, format_duration
+
+
+def test_terminal_progress_shows_request_count_elapsed_and_eta():
+    now = [0.0]
+    stream = StringIO()
+    progress = TerminalProgress(
+        total=2,
+        label="multi_turn_base",
+        stream=stream,
+        clock=lambda: now[0],
+        terminal_width=140,
+    )
+
+    progress.begin_task("task-1")
+    progress.record_request()
+    now[0] = 5.0
+    progress.finish_task(reused=False)
+    progress.finish_category(result="score 1/2")
+
+    output = stream.getvalue()
+    assert "\rmulti_turn_base [######------] 1/2 50%" in output
+    assert "| calls 1" in output
+    assert "| elapsed 00:05" in output
+    assert "ETA 00:05" in output
+    assert "score 1/2" in output
+    assert all(len(line) <= 139 for line in output.splitlines())
+    assert output.endswith("\n")
+
+
+def test_terminal_progress_uses_global_total_and_waits_for_completed_task_sample():
+    now = [0.0]
+    stream = StringIO()
+    progress = TerminalProgress(
+        total=10,
+        label="multi_turn_base",
+        stream=stream,
+        clock=lambda: now[0],
+        terminal_width=140,
+    )
+
+    progress.begin_task("task-1")
+    now[0] = 3.0
+    progress.finish_task(reused=True)
+    progress.set_label("multi_turn_miss_func")
+    progress.begin_task("task-2")
+    now[0] = 4.0
+    progress.finish_category()
+
+    output = stream.getvalue()
+    assert "multi_turn_base [------------] 0/10 0%" in output
+    assert "multi_turn_miss_func [#-----------] 1/10 10%" in output
+    assert "ETA estimating" in output
+
+
+def test_terminal_progress_shows_zero_eta_when_all_tasks_are_reused():
+    stream = StringIO()
+    progress = TerminalProgress(total=1, stream=stream, clock=lambda: 1.0)
+    progress.begin_task("cached-task")
+    progress.finish_task(reused=True)
+    progress.finish_category()
+
+    assert "1/1 100% | ETA 00:00" in stream.getvalue()
+
+
+def test_terminal_progress_does_not_extrapolate_partial_task_time():
+    now = [0.0]
+    stream = StringIO()
+    progress = TerminalProgress(
+        total=10,
+        stream=stream,
+        clock=lambda: now[0],
+        terminal_width=120,
+    )
+    progress.begin_task("task-1")
+    now[0] = 5.0
+
+    assert "ETA estimating" in stream.getvalue()
+
+
+def test_terminal_progress_eta_includes_elapsed_generation_time():
+    now = [0.0]
+    stream = StringIO()
+    progress = TerminalProgress(
+        total=3,
+        stream=stream,
+        clock=lambda: now[0],
+        terminal_width=120,
+    )
+    progress.begin_task("task-1")
+    now[0] = 10.0
+    progress.finish_task(reused=False, duration_seconds=10.0)
+    progress.begin_task("task-2", prior_elapsed_seconds=4.0)
+    now[0] = 13.0
+    progress.record_request()
+
+    assert "ETA 00:13" in stream.getvalue()
+
+
+def test_gemini_compatible_tools_remove_bfcl_response_schema_without_mutation():
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "parameters": {"type": "object", "properties": {}},
+                "response": {"type": "object"},
+            },
+        }
+    ]
+
+    compatible = gemini_compatible_tools(tools)
+
+    assert "response" not in compatible[0]["function"]
+    assert compatible[0]["function"]["name"] == "lookup"
+    assert "response" in tools[0]["function"]
+
+
+def test_bfcl_evaluator_failure_with_mock_directories_is_json_serializable():
+    module_name = (
+        "bfcl_eval.eval_checker.multi_turn_eval.func_source_code."
+        "gorilla_file_system"
+    )
+    directory_type = type(
+        "Directory",
+        (),
+        {"__module__": module_name},
+    )
+    file_type = type("File", (), {"__module__": module_name})
+    file_value = file_type()
+    file_value.name = "report.txt"
+    file_value.content = "mock content"
+    directory = directory_type()
+    directory.name = "workspace"
+    directory.contents = {"report.txt": file_value}
+
+    safe_value = json_safe_bfcl_value(
+        {"details": {"root": directory}}
+    )
+
+    assert safe_value == {
+        "details": {
+            "root": {
+                "type": "Directory",
+                "name": "workspace",
+                "contents": {
+                    "report.txt": {
+                        "type": "File",
+                        "name": "report.txt",
+                        "content": "mock content",
+                    }
+                },
+            }
+        }
+    }
+    json.dumps(safe_value)
+
+
+def test_format_duration_supports_minutes_and_hours():
+    assert format_duration(75) == "01:15"
+    assert format_duration(3661) == "1:01:01"
+
+
+def test_bfcl_property_context_uses_prompt_and_generated_calls_only():
+    prompt_entry = {
+        "question": [[{"role": "user", "content": "Call lookup with a key."}]],
+        "function": [
+            {
+                "name": "lookup",
+                "description": "Look up a key",
+                "parameters": {"required": ["key"]},
+            }
+        ],
+        "initial_config": {"secret": "hidden answer state"},
+    }
+    model_result = {
+        "result": [
+            [
+                [{"lookup": '{"key": "abc"}'}],
+                "Found the item.",
+            ]
+        ]
+    }
+
+    context = build_property_context(
+        prompt_entry,
+        model_result,
+        {"operations": [{"Postcondition": "The lookup uses the requested key."}]},
+    )
+
+    assert context["CALLS"] == [
+        {
+            "turn_index": 0,
+            "step_index": 0,
+            "tool_name": "lookup",
+            "arguments": {"key": "abc"},
+        }
+    ]
+    assert context["TEXT_RESPONSES"] == ["Found the item."]
+    assert "hidden answer state" not in repr(context)
+
+
+def test_bfcl_property_tests_reject_hypothesis_and_invalid_modules():
+    hypothesis_errors = validate_property_test_source(
+        "from hypothesis import given\n\ndef test_property_one():\n    assert True\n"
+        "\ndef test_property_two():\n    assert True\n"
+    )
+    assert "BFCL property tests must not import Hypothesis." in hypothesis_errors
+    validation_errors = validate_property_test_source(
+        "def test_one():\n    assert True\n"
+    )
+    assert "Generated BFCL property tests must define at least two test_* functions." in validation_errors
+    assert validate_property_test_source("def test_broken(:\n    assert True\n")
+
+
+def test_bfcl_property_agent_formats_prompt_with_literal_example_braces():
+    class FakeClient:
+        def chat(self, *, messages, model, temperature, max_tokens):
+            assert "{tool_name: JSON_arguments}" in messages[-1].content
+            return "def test_tool_call_shape():\n    assert True\n"
+
+    generated = BFCLPropertyTestAgent(
+        client=FakeClient(),
+        model="test-model",
+    ).generate(
+        task_text="Call the tool with valid arguments.",
+        formal_spec={"operations": []},
+    )
+
+    assert "test_tool_call_shape" in generated.code
+    assert generated.model == "test-model"
+
+
+def test_bfcl_property_tests_run_with_pytest_and_context():
+    import sys
+
+    source = """
+from bfcl_property_context import CALLS, TOOL_SCHEMAS
+
+
+def test_emitted_calls_use_available_tools():
+    allowed = {tool["name"] for tool in TOOL_SCHEMAS}
+    assert CALLS
+    assert all(call["tool_name"] in allowed for call in CALLS)
+
+
+def test_emitted_calls_have_required_arguments():
+    schemas = {tool["name"]: tool for tool in TOOL_SCHEMAS}
+    assert CALLS
+    for call in CALLS:
+        required = schemas[call["tool_name"]]["parameters"].get("required", [])
+        assert set(required).issubset(call["arguments"])
+"""
+    context = {
+        "TASK_DESCRIPTION": "Use lookup.",
+        "FORMAL_SPEC": {"operations": []},
+        "TOOL_SCHEMAS": [
+            {"name": "lookup", "parameters": {"required": ["key"]}}
+        ],
+        "TRAJECTORY": [[[{"lookup": '{"key": "abc"}'}]]],
+        "CALLS": [
+            {
+                "turn_index": 0,
+                "step_index": 0,
+                "tool_name": "lookup",
+                "arguments": {"key": "abc"},
+            }
+        ],
+        "TEXT_RESPONSES": [],
+    }
+
+    report = run_property_test_suite(
+        source,
+        context,
+        python_executable=sys.executable,
+        timeout_seconds=15,
+    )
+
+    assert report["passed"]
+    assert report["tests_passed"] == 2
+    assert report["tests_failed"] == 0
+
 
 def test_loader_sanitizes_generation_payload(tmp_path: Path):
     payload = [
@@ -44,7 +338,7 @@ def test_loader_sanitizes_generation_payload(tmp_path: Path):
     assert sanitized == {"task_id": 7, "text": "Return the sum of two numbers.", "entry_point": "add"}
     assert problems[0].evaluation_view()["code"] == "def add(a, b): return a + b"
 
-def test_mbpp_entry_point_auto_deduction(tmp_path: Path):
+def test_mbpp_does_not_infer_entry_point_from_reference_data(tmp_path: Path):
     payload = [
         {
             "task_id": 11,
@@ -59,7 +353,8 @@ def test_mbpp_entry_point_auto_deduction(tmp_path: Path):
 
     problems = load_mbpp(local_path=str(local))
     assert len(problems) == 1
-    assert problems[0].entry_point == "remove_Occ"
+    assert problems[0].entry_point is None
+    assert "remove_Occ" not in repr(for_generation(problems[0]).generation_view())
 
 def test_artifact_manager_creates_expected_structure(tmp_path: Path):
     manager = ArtifactManager(tmp_path, dataset_name="mbpp")
@@ -92,6 +387,67 @@ def test_ds1000_problem_views():
     assert ds_prob.text == "Calculate sum"
     assert ds_prob.evaluation_view()["code_context"] == "test()"
 
+def test_generation_problem_excludes_benchmark_answers_and_harnesses():
+    secret = "REFERENCE_ANSWER_SHOULD_NOT_REACH_AGENT"
+    problems = [
+        MBPPProblem(
+            task_id=secret,
+            text="Return the result.",
+            entry_point="solve",
+            code=f"def solve(): return {secret!r}",
+            test_list=[f"assert solve() == {secret!r}"],
+        ),
+        DS1000Problem(
+            task_id=7,
+            prompt="Compute the requested value.",
+            code_context=secret,
+            lib="numpy",
+            reference_code=secret,
+        ),
+        BigCodeBenchProblem(
+            task_id=secret,
+            instruct_prompt="Write the requested function.",
+            complete_prompt=secret,
+            code_prompt=secret,
+            canonical_solution=secret,
+            test=secret,
+            entry_point="task_func",
+            doc_struct={"answer": secret},
+            libs=["numpy"],
+        ),
+    ]
+
+    for problem in problems:
+        view = for_generation(problem).generation_view()
+        assert view["task_id"] == "generation_task"
+        assert secret not in repr(view)
+
+def test_generation_problem_fails_closed_without_an_allow_list():
+    with pytest.raises(TypeError, match="does not provide a generation_view"):
+        for_generation(object())
+
+def test_api_bank_test_agent_receives_no_expected_call_or_parameters():
+    secret = "EXPECTED_VALUE_MUST_NOT_REACH_TEST_AGENT"
+    turn = APIBankTurn(
+        task_id=f"secret-{secret}",
+        level=1,
+        dialogue_id="dialogue",
+        turn_id=0,
+        api_descriptions='{"name": "Lookup", "input_parameters": {"value": {"type": "str"}}}',
+        dialogue_history=[],
+        expected_api_name="Lookup",
+        expected_param_dict={"value": secret},
+        prompt="Look up the requested value.",
+    )
+
+    test_problem = _make_test_problem(turn)
+    stub = _build_test_generation_stub()
+
+    assert test_problem.task_id == "api_bank_task"
+    assert secret not in test_problem.text
+    assert secret not in stub
+    assert "EXPECTED_VALUE" not in stub
+
 def test_api_bank_call_parser():
     text = "[SearchEngine(query='machine learning', limit=5)]"
     api_name, params = parse_api_call(text)
@@ -116,6 +472,171 @@ def test_llm_client_honors_retry_after_seconds():
 
     error = SimpleNamespace(response=SimpleNamespace(headers={"retry-after": "4"}))
     assert OpenAICompatibleLLMClient._retry_after_seconds(error) == 4
+
+def test_llm_client_honors_nested_provider_retry_after_metadata():
+    from types import SimpleNamespace
+
+    error = SimpleNamespace(
+        response=None,
+        body={
+            "error": {
+                "metadata": {
+                    "retry_after_seconds": 1,
+                    "headers": {"Retry-After": "2"},
+                }
+            }
+        },
+    )
+    assert OpenAICompatibleLLMClient._retry_after_seconds(error) == 1
+
+def test_llm_client_honors_nested_provider_retry_after_header():
+    from types import SimpleNamespace
+
+    error = SimpleNamespace(
+        response=None,
+        body={"error": {"metadata": {"headers": {"Retry-After": "2"}}}},
+    )
+    assert OpenAICompatibleLLMClient._retry_after_seconds(error) == 2
+
+def test_bfcl_runner_pauses_and_persists_resume_state_on_provider_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    import sys
+    from types import ModuleType
+
+    package_names = (
+        "bfcl_eval",
+        "bfcl_eval.eval_checker",
+        "bfcl_eval.eval_checker.multi_turn_eval",
+        "bfcl_eval.model_handler",
+        "bfcl_eval.model_handler.api_inference",
+    )
+    for name in package_names:
+        package = ModuleType(name)
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, name, package)
+    checker_module = ModuleType(
+        "bfcl_eval.eval_checker.multi_turn_eval.multi_turn_checker"
+    )
+    checker_module.multi_turn_checker = lambda *args, **kwargs: {}
+    monkeypatch.setitem(
+        sys.modules,
+        "bfcl_eval.eval_checker.multi_turn_eval.multi_turn_checker",
+        checker_module,
+    )
+    handler_module = ModuleType(
+        "bfcl_eval.model_handler.api_inference.openai_completion"
+    )
+
+    class MockOpenAICompletionsHandler:
+        pass
+
+    handler_module.OpenAICompletionsHandler = MockOpenAICompletionsHandler
+    monkeypatch.setitem(
+        sys.modules,
+        "bfcl_eval.model_handler.api_inference.openai_completion",
+        handler_module,
+    )
+    utils_module = ModuleType("bfcl_eval.utils")
+    utils_module.load_dataset_entry = lambda *args, **kwargs: []
+    utils_module.load_ground_truth_entry = lambda *args, **kwargs: []
+    monkeypatch.setitem(sys.modules, "bfcl_eval.utils", utils_module)
+
+    import bfcl_pipeline_runner
+
+    request_calls = []
+    handler = bfcl_pipeline_runner._ProgressOpenAIHandler.__new__(
+        bfcl_pipeline_runner._ProgressOpenAIHandler
+    )
+    handler.model_name = "gemini-test"
+    handler.temperature = 0
+    handler._gemini_compatible = True
+    handler._on_request = lambda: request_calls.append("request")
+    handler.client = type(
+        "FakeClient",
+        (),
+        {
+            "chat": type(
+                "FakeChat",
+                (),
+                {
+                    "completions": type(
+                        "FakeCompletions",
+                        (),
+                        {
+                            "create": lambda _self, **kwargs: kwargs,
+                        },
+                    )()
+                },
+            )()
+        },
+    )()
+    handler.generate_with_backoff = lambda **kwargs: pytest.fail(
+        "BFCL requests must not enter the unbounded retry wrapper"
+    )
+    inference_data = {
+        "message": [{"role": "user", "content": "Call the tool"}],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "parameters": {"type": "object", "properties": {}},
+                    "response": {"type": "object"},
+                },
+            }
+        ],
+    }
+    response, latency = handler._query_FC(inference_data)
+    request = response
+    assert isinstance(latency, float)
+    assert "store" not in request
+    assert "response" not in request["tools"][0]["function"]
+    assert request_calls == ["request"]
+
+    status_path = tmp_path / "bfcl_run_status.json"
+
+    def fail_during_property_generation(**kwargs):
+        status_path.write_text(
+            json.dumps(
+                {
+                    "status": "running",
+                    "category": "multi_turn_base",
+                    "task_id": "task_1",
+                    "stage": "property_test_generation",
+                }
+            ),
+            encoding="utf-8",
+        )
+        raise LLMClientError("upstream returned 429")
+
+    monkeypatch.setattr(bfcl_pipeline_runner, "run", fail_during_property_generation)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bfcl_pipeline_runner.py",
+            "--categories",
+            "multi_turn_base",
+            "--model",
+            "test-model",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as error:
+        bfcl_pipeline_runner.main()
+
+    state = json.loads(status_path.read_text(encoding="utf-8"))
+    output = capsys.readouterr().out
+    assert error.value.code == 75
+    assert state["status"] == "paused"
+    assert state["task_id"] == "task_1"
+    assert "property_test_generation" in output
+    assert "rerun with --resume" in output
 
 def test_llm_client_calls_request_hook_before_each_retry(monkeypatch):
     from types import SimpleNamespace
@@ -205,6 +726,7 @@ def test_api_bank_loader_uses_configured_hub_cache(tmp_path: Path, monkeypatch):
     turns = load_api_bank(level=1, limit=1)
     assert len(turns) == 1
     assert turns[0].expected_api_name == "Hello"
+    assert "[Hello(name='Ada')]" not in turns[0].prompt
 
 def test_benchmark_table_generation(tmp_path: Path):
     from generate_benchmark_table import generate_main_table, generate_ds1000_library_table
@@ -315,6 +837,24 @@ def test_formal_spec_normalization_and_validation():
     assert len(errors) >= 2
     assert any("generic or empty Precondition" in err for err in errors)
     assert any("generic or empty Postcondition" in err for err in errors)
+
+def test_formal_spec_generation_does_not_turn_provider_errors_into_fallbacks():
+    from types import SimpleNamespace
+    from formal_spec.pipeline import generate_formal_spec
+
+    class FailingClient:
+        def chat(self, **kwargs):
+            raise LLMClientError("upstream returned 429")
+
+    problem = SimpleNamespace(task_id="bfcl_1", text="Call a tool.", entry_point="tool")
+    config = SimpleNamespace(formal_spec_retries=1)
+    with pytest.raises(LLMClientError, match="429"):
+        generate_formal_spec(
+            problem,
+            client=FailingClient(),
+            model="test-model",
+            config=config,
+        )
 
 def test_api_bank_evaluator_requires_schema_execution_success():
     turn = APIBankTurn(

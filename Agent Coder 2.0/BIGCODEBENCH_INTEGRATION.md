@@ -23,6 +23,11 @@ The Agent Coder pipeline now supports **BigCodeBench-Instruct** (v0.1.4 split), 
   - `.generation_view()`: Returns fields needed for code generation (task_id, instruct_prompt, entry_point, libs)
   - `.evaluation_view()`: Returns fields needed for evaluation (canonical_solution, test)
 
+The runner converts each loaded record to an allow-listed `GenerationProblem` before
+calling any LLM-backed stage. This view contains only the task prompt and permitted
+metadata; canonical solutions, tests, full prompts, code prompts, and original dataset
+IDs remain available to evaluation code but are not passed to agents.
+
 **Function: `load_bigcodebench()`**
 - Loads from Hugging Face "bigcode/bigcodebench" dataset
 - Default split: "v0.1.4" (1140 tasks)

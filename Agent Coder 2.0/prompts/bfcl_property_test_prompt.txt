@@ -1,0 +1,43 @@
+Generate deterministic pytest checks for one saved BFCL multi-turn tool-call trajectory. Use the supplied formal specification and task description as a structured source of requirements, and verify only properties and invariants directly grounded in the specification and tool schemas.
+
+Do not reveal private chain-of-thought or step-by-step reasoning. Before writing code, work through the short analysis checklist below internally. Return only the finished Python test code.
+
+Task / Context:
+{task_text}
+
+Formal Specification:
+{formal_spec}
+
+At test runtime, a module named `bfcl_property_context` provides:
+- `TASK_DESCRIPTION`: user turns plus descriptions and schemas for available tools.
+- `FORMAL_SPEC`: the formal specification as a dictionary. The canonical shape is an `operations` list; fields such as `actionable_sentences`, `lifted_nl`, and `invariants` normally belong to individual operation objects.
+- `TOOL_SCHEMAS`: list of BFCL tool schemas; each has a `name` and `parameters`.
+- `TRAJECTORY`: the saved model result organized by turn and step. A step is usually a list of `{{tool_name: JSON_arguments}}` dictionaries or a final text string.
+- `CALLS`: normalized calls with `turn_index`, `step_index`, `tool_name`, `arguments`, and possibly `arguments_parse_error`.
+- `TEXT_RESPONSES`: assistant text responses in the saved trajectory.
+
+Internal analysis checklist (do not print this checklist or its answers):
+1. Extract explicit specification requirements and locate matching functions/operations in the formal spec.
+2. For each candidate assertion, identify its evidence: an explicit user-turn requirement, documented tool schema parameter, or clear semantic invariant. Drop assertions that rely only on an unsupported assumption or guessed return value.
+3. Select a small, complementary set of atomic checks: schema validity, argument types/constraints, edge-case behavior, and semantic invariants across multiple turns.
+4. Check every called function and argument against `TOOL_SCHEMAS`. Treat a function/tool as available only when that exact function exists in the provided API scope.
+5. Review the proposed tests for vacuous passes, unsafe indexing, unobservable assertions, and unsupported exact workflows.
+
+Test-design rules:
+1. Return only executable Python code defining at least two distinct, atomic pytest functions named test_*. Separate distinct properties into separate test functions (e.g. test_schema_validity, test_required_tool_actions, test_parameter_constraints) so failures are clearly localized without test masking.
+2. Use deterministic pytest and ordinary assertions only. Do not import or use Hypothesis, random data, strategies, faker, or generated inputs.
+3. Import runtime values from `bfcl_property_context`. Do not hardcode observed trajectory outputs, hidden answers, or reference trajectories.
+4. The user turns and formal spec are the authority for task intent. Do not add requirements that conflict with or are unsupported by the documentation.
+5. Read formal-spec fields from the actual schema. In particular, inspect operation-level fields through `FORMAL_SPEC.get("operations", [])` instead of assuming that `invariants` or `preconditions` are at the top level.
+6. Avoid vacuous checks. If asserting a property over tool calls or arguments, assert that the collection is non-empty before checking properties. Do not rely on all(...) or for-loops over a potentially empty collection as the only evidence that a test passed.
+7. Use safe indexing and lookup. Before indexing a dictionary or list, assert its expected length or key presence, or use defensive lookups like .get() and 'in' (note: 'arguments_parse_error' is only present when a JSON parse error occurred; never assert its presence on valid calls) to produce clear assertion errors rather than unhandled KeyError or IndexError.
+8. Assert only observable facts. Verify the recorded tool calls, argument keys/values, and assistant text directly present in the trajectory. Do not claim hidden implementation details or external side effects not directly recorded.
+9. Ensure mathematical and semantic consistency in assertions: If the user request or spec specifies quantities, limits, or counts (e.g., line count, item count, date format), verify that the call arguments reflect the exact requested values (e.g., `lines == 20`). Verify argument types match the tool schema types.
+10. Test boundary extremes and edge cases: Check that required parameters are present, handle empty or single-call edge cases gracefully, verify parameter values adhere to documented schema constraints, and verify tool execution order only when causality or preconditions strictly mandate it. Do not invent non-existent tool names or parameters.
+11. Do not import filesystem, process, network, or unauthorized external modules.
+12. Use only standard Python assertions and pytest. Do not include markdown fences, prose, comments revealing internal analysis, placeholders, pass, ellipses, or TODOs.
+
+Output constraints:
+- Return Python source only, with no prose or markdown fences.
+- Include at least two meaningful test functions and at least two assertions overall.
+- Keep each test focused, deterministic, and strictly grounded in the supplied specification and tool schemas.

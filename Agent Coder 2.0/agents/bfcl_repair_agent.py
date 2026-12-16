@@ -38,6 +38,27 @@ def load_property_report_from_json(json_path: str | Path) -> dict[str, Any]:
         return {}
 
 
+def _classify_property_error_code(test_name: str, msg: str, details: str) -> str:
+    """Derive a structured diagnostic error code from a pytest failure payload."""
+    combined = f"{test_name}\n{msg}\n{details}".lower()
+    exc_match = re.search(r"\b([A-Za-z_]*Error|Exception)\b", f"{msg}\n{details}")
+    exc_type = exc_match.group(1) if exc_match else "AssertionError"
+
+    if "invalid python syntax" in combined or "syntaxerror" in combined:
+        return f"E_TEST_SYNTAX ({exc_type})"
+    if "not in valid_tool_names" in combined or "in tool_map" in combined or "not in available" in combined:
+        return f"E_TOOL_NOT_IN_SCHEMA ({exc_type})"
+    if "keyerror" in combined or "indexerror" in combined:
+        return f"E_TEST_LOOKUP_CRASH ({exc_type})"
+    if "required" in combined or "missing" in combined or "not in args" in combined:
+        return f"E_MISSING_PARAM_OR_STEP ({exc_type})"
+    if "isinstance" in combined or "type" in combined:
+        return f"E_ARG_TYPE_MISMATCH ({exc_type})"
+    if "order" in combined or "sequence" in combined or "turn" in combined:
+        return f"E_TRAJECTORY_SEQUENCE ({exc_type})"
+    return f"E_ASSERTION_MISMATCH ({exc_type})"
+
+
 def format_property_feedback(property_report: dict[str, Any] | str | Path) -> str:
     """Format pytest report failures into actionable, structured feedback for each testcase."""
     if isinstance(property_report, (str, Path)):
@@ -55,6 +76,7 @@ def format_property_feedback(property_report: dict[str, Any] | str | Path) -> st
         test_name = f.get("test", f"property_test_{idx}")
         msg = f.get("message", "Assertion failed")
         details = f.get("details", "")
+        error_code = _classify_property_error_code(test_name, msg, details)
 
         # Extract relevant assertion error lines
         relevant_lines = [
@@ -67,6 +89,7 @@ def format_property_feedback(property_report: dict[str, Any] | str | Path) -> st
             f"======================================================================",
             f"FAILING TESTCASE #{idx}: `{test_name}`",
             f"======================================================================",
+            f"• Error Code: {error_code}",
             f"• Assertion Failure Message:\n  {msg.strip()}",
             f"• Failed Code Context / Traceback:\n{trace_snippet}",
         ]

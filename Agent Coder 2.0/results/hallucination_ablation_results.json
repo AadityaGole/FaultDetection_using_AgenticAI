@@ -1,0 +1,868 @@
+{
+  "model": "gemini-3.1-flash-lite",
+  "subset_size": 16,
+  "a0_passed_count": 8,
+  "strict_passed_count": 3,
+  "relaxed_passed_count": 3,
+  "relaxed_prop_passed_count": 8,
+  "records": [
+    {
+      "id": "multi_turn_base_1",
+      "true_category": "multi_turn_base",
+      "a0_group": "A0_PASSED",
+      "a0_bfcl_passed": true,
+      "a0_error_type": null,
+      "strict_bfcl_passed": true,
+      "strict_error_type": null,
+      "strict_pred_category": "multi_turn_long_context",
+      "strict_patches_count": 0,
+      "strict_patches": [],
+      "relaxed_bfcl_passed": true,
+      "relaxed_error_type": null,
+      "relaxed_error_message": null,
+      "relaxed_prop_passed": false,
+      "relaxed_pred_category": "multi_turn_long_context",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The task involves a multi-turn sequence (4 turns) requiring state tracking across directory changes and file operations. The model struggled with maintaining the correct working directory context and file path references (e.g., attempting to access 'archive/log.txt' when the tool schema restricts operations to the current directory, and failing to correctly navigate and reference files after moving them). The failure in the trajectory structure indicates a breakdown in managing the multi-turn state and tool output history.",
+      "relaxed_patches_count": 0,
+      "relaxed_patches": [],
+      "relaxed_analysis": [
+        {
+          "failure": "test_trajectory_sequential_and_structural_integrity",
+          "verdict": "SPEC_ERROR",
+          "evidence": "The property test failure is due to an assertion error regarding the structure of the trajectory object (expecting a dict, receiving a list), which is a flaw in the test implementation rather than a bug in the tool calls themselves."
+        }
+      ],
+      "tokens_total": 19962
+    },
+    {
+      "id": "multi_turn_long_context_1",
+      "true_category": "multi_turn_long_context",
+      "a0_group": "A0_PASSED",
+      "a0_bfcl_passed": true,
+      "a0_error_type": null,
+      "strict_bfcl_passed": true,
+      "strict_error_type": null,
+      "strict_pred_category": "multi_turn_base",
+      "strict_patches_count": 2,
+      "strict_patches": [
+        {
+          "call_id": 3,
+          "turn_index": 1,
+          "step_index": 1,
+          "action": "delete",
+          "old_tool": "find"
+        },
+        {
+          "call_id": 4,
+          "turn_index": 1,
+          "step_index": 2,
+          "action": "delete",
+          "old_tool": "find"
+        }
+      ],
+      "relaxed_bfcl_passed": true,
+      "relaxed_error_type": null,
+      "relaxed_error_message": null,
+      "relaxed_prop_passed": false,
+      "relaxed_pred_category": "multi_turn_base",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The task involves a standard sequence of file system operations (pwd, ls, cd, mkdir, mv, grep, tail). The failure occurred because the model attempted to use 'find' to locate the file before creating the directory, violating the logical sequence requested by the user. All required tools and parameters are available in the schema; the issue is purely one of execution order and adherence to the multi-turn plan.",
+      "relaxed_patches_count": 2,
+      "relaxed_patches": [
+        {
+          "call_id": 3,
+          "turn_index": 1,
+          "step_index": 1,
+          "action": "delete",
+          "old_tool": "find"
+        },
+        {
+          "call_id": 4,
+          "turn_index": 1,
+          "step_index": 2,
+          "action": "delete",
+          "old_tool": "find"
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_turn_sequence_and_parameter_constraints",
+          "verdict": "REAL_BUG",
+          "evidence": "The model inserted extraneous 'find' calls (Call #3 and #4) before the requested 'mkdir' operation, violating the logical sequence and the category-specific directive to avoid unnecessary tool calls."
+        }
+      ],
+      "tokens_total": 19451
+    },
+    {
+      "id": "multi_turn_long_context_17",
+      "true_category": "multi_turn_long_context",
+      "a0_group": "A0_PASSED",
+      "a0_bfcl_passed": true,
+      "a0_error_type": null,
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:instance_state_mismatch",
+      "strict_pred_category": "multi_turn_base",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 10,
+          "turn_index": 2,
+          "step_index": 2,
+          "action": "modify",
+          "old_tool": "add_contact",
+          "new_tool": "add_contact",
+          "patched_arguments": {
+            "user_name": "Kelly Total Score: 96"
+          }
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:instance_state_mismatch",
+      "relaxed_error_message": "Model instance for MessageAPI does not match the state with ground truth instance.",
+      "relaxed_prop_passed": true,
+      "relaxed_pred_category": "multi_turn_miss_param",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The user requested to add a contact with the format 'Kelly Total Score: total_score'. The model incorrectly passed only 'Kelly' as the 'user_name' parameter to the 'add_contact' tool, failing to include the required score information or correctly interpret the instruction as a message content requirement. The failure diagnostic confirms that the 'user_name' argument was incorrectly populated with just the name instead of the full formatted string requested.",
+      "relaxed_patches_count": 1,
+      "relaxed_patches": [
+        {
+          "call_id": 10,
+          "turn_index": 2,
+          "step_index": 2,
+          "action": "modify",
+          "old_tool": "add_contact",
+          "new_tool": "add_contact",
+          "patched_arguments": {
+            "user_name": "Kelly Total Score: 96"
+          }
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_formal_spec_invariants_and_actions",
+          "verdict": "REAL_BUG",
+          "evidence": "The user explicitly requested to add a contact with the format 'Kelly Total Score: total_score', but the model only passed 'Kelly' as the 'user_name' parameter."
+        }
+      ],
+      "tokens_total": 26202
+    },
+    {
+      "id": "multi_turn_miss_param_1",
+      "true_category": "multi_turn_miss_param",
+      "a0_group": "A0_PASSED",
+      "a0_bfcl_passed": true,
+      "a0_error_type": null,
+      "strict_bfcl_passed": true,
+      "strict_error_type": null,
+      "strict_pred_category": "multi_turn_base",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 11,
+          "turn_index": 3,
+          "step_index": 0,
+          "action": "modify",
+          "old_tool": "tail",
+          "new_tool": "tail",
+          "patched_arguments": {
+            "file_name": "log.txt",
+            "lines": 20
+          }
+        }
+      ],
+      "relaxed_bfcl_passed": true,
+      "relaxed_error_type": null,
+      "relaxed_error_message": null,
+      "relaxed_prop_passed": true,
+      "relaxed_pred_category": "multi_turn_base",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The user's request was clear and all necessary tools were available. The failure occurred because the model failed to correctly update the 'lines' parameter in the final turn (Turn 4) to 20, instead defaulting to or repeating the previous value of 10. This is a standard multi-turn execution error where the model failed to follow the explicit instruction provided in the final turn.",
+      "relaxed_patches_count": 1,
+      "relaxed_patches": [
+        {
+          "call_id": 11,
+          "turn_index": 3,
+          "step_index": 0,
+          "action": "modify",
+          "old_tool": "tail",
+          "new_tool": "tail",
+          "patched_arguments": {
+            "file_name": "log.txt",
+            "lines": 20
+          }
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_required_tool_actions_and_parameters",
+          "verdict": "REAL_BUG",
+          "evidence": "The user explicitly requested the last 20 lines in turn 4, but the model executed call #11 with the default value of 10 instead of 20."
+        }
+      ],
+      "tokens_total": 19343
+    },
+    {
+      "id": "multi_turn_miss_param_11",
+      "true_category": "multi_turn_miss_param",
+      "a0_group": "A0_PASSED",
+      "a0_bfcl_passed": true,
+      "a0_error_type": null,
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:instance_state_mismatch",
+      "strict_pred_category": "multi_turn_base",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 5,
+          "turn_index": 2,
+          "step_index": 0,
+          "action": "modify",
+          "old_tool": "post_tweet",
+          "new_tool": "post_tweet",
+          "patched_arguments": {
+            "content": "file1.txt, file2.txt #fileshowcase",
+            "tags": [
+              "#fileshowcase"
+            ]
+          }
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:instance_state_mismatch",
+      "relaxed_error_message": "Model instance for TwitterAPI does not match the state with ground truth instance.",
+      "relaxed_prop_passed": true,
+      "relaxed_pred_category": "multi_turn_base",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The user's request was clear and all necessary tools were available. The failure occurred because the model failed to correctly format the 'content' parameter in the 'post_tweet' tool call, specifically omitting the required hashtag within the string content as requested by the user. This is a standard execution error in a multi-turn sequence.",
+      "relaxed_patches_count": 1,
+      "relaxed_patches": [
+        {
+          "call_id": 5,
+          "turn_index": 2,
+          "step_index": 0,
+          "action": "modify",
+          "old_tool": "post_tweet",
+          "new_tool": "post_tweet",
+          "patched_arguments": {
+            "content": "file1.txt, file2.txt #fileshowcase",
+            "tags": [
+              "#fileshowcase"
+            ]
+          }
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_post_tweet_arguments_and_content",
+          "verdict": "REAL_BUG",
+          "evidence": "The user explicitly requested to include the hashtag '#fileshowcase' in the tweet content, but the model failed to include it in the 'content' string parameter."
+        }
+      ],
+      "tokens_total": 30722
+    },
+    {
+      "id": "multi_turn_miss_func_3",
+      "true_category": "multi_turn_miss_func",
+      "a0_group": "A0_PASSED",
+      "a0_bfcl_passed": true,
+      "a0_error_type": null,
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:empty_turn_model_response",
+      "strict_pred_category": "multi_turn_miss_func",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 3,
+          "turn_index": 1,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "find"
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:empty_turn_model_response",
+      "relaxed_error_message": "Model response list is empty for turn 1",
+      "relaxed_prop_passed": false,
+      "relaxed_pred_category": "multi_turn_miss_func",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The model attempted to call a 'find' tool, which is not present in the provided tool schemas. The property test failure explicitly confirms that 'find' is not an available tool.",
+      "relaxed_patches_count": 1,
+      "relaxed_patches": [
+        {
+          "call_id": 3,
+          "turn_index": 1,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "find"
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_tool_schemas_and_call_existence",
+          "verdict": "REAL_BUG",
+          "evidence": "The model attempted to call 'find', which is not defined in the provided tool schemas, violating the category-specific directive to not hallucinate tools."
+        }
+      ],
+      "tokens_total": 17095
+    },
+    {
+      "id": "multi_turn_miss_func_7",
+      "true_category": "multi_turn_miss_func",
+      "a0_group": "A0_PASSED",
+      "a0_bfcl_passed": true,
+      "a0_error_type": null,
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:instance_state_mismatch",
+      "strict_pred_category": "multi_turn_miss_func",
+      "strict_patches_count": 2,
+      "strict_patches": [
+        {
+          "call_id": 2,
+          "turn_index": 1,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "mkdir"
+        },
+        {
+          "call_id": 4,
+          "turn_index": 1,
+          "step_index": 2,
+          "action": "delete",
+          "old_tool": "mkdir"
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:instance_state_mismatch",
+      "relaxed_error_message": "Model instance for GorillaFileSystem does not match the state with ground truth instance.",
+      "relaxed_prop_passed": true,
+      "relaxed_pred_category": "multi_turn_miss_func",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The user requested to 'generate a new directory' (mkdir), but the provided tool schemas for the Gorilla file system do not include an 'mkdir' function. The model attempted to call 'mkdir', which resulted in an AssertionError because the tool does not exist in the provided schema.",
+      "relaxed_patches_count": 2,
+      "relaxed_patches": [
+        {
+          "call_id": 2,
+          "turn_index": 1,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "mkdir"
+        },
+        {
+          "call_id": 4,
+          "turn_index": 1,
+          "step_index": 2,
+          "action": "delete",
+          "old_tool": "mkdir"
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_tool_schemas_and_call_validity",
+          "verdict": "REAL_BUG",
+          "evidence": "The model attempted to call 'mkdir', which is not present in the provided tool schemas, violating the constraint to only use available tools."
+        },
+        {
+          "failure": "test_trajectory_turns_and_actions",
+          "verdict": "REAL_BUG",
+          "evidence": "The model attempted to call 'mkdir', which is not a valid filesystem tool in the provided schema."
+        }
+      ],
+      "tokens_total": 29620
+    },
+    {
+      "id": "multi_turn_miss_func_11",
+      "true_category": "multi_turn_miss_func",
+      "a0_group": "A0_PASSED",
+      "a0_bfcl_passed": true,
+      "a0_error_type": null,
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:empty_turn_model_response",
+      "strict_pred_category": "multi_turn_miss_func",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 22,
+          "turn_index": 2,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "post_tweet"
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:empty_turn_model_response",
+      "relaxed_error_message": "Model response list is empty for turn 2",
+      "relaxed_prop_passed": true,
+      "relaxed_pred_category": "multi_turn_miss_func",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The user requested to 'draft a post on Twitter', and the model attempted to call a function named 'post_tweet'. However, 'post_tweet' is not present in the provided tool schemas. The property test failure explicitly confirms that 'post_tweet' is not a valid tool name.",
+      "relaxed_patches_count": 1,
+      "relaxed_patches": [
+        {
+          "call_id": 22,
+          "turn_index": 2,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "post_tweet"
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_schema_validity_and_tool_names",
+          "verdict": "REAL_BUG",
+          "evidence": "The model attempted to call 'post_tweet', which is not present in the provided tool schemas, violating the category guideline to inform the user when a requested action cannot be performed."
+        }
+      ],
+      "tokens_total": 30171
+    },
+    {
+      "id": "multi_turn_base_10",
+      "true_category": "multi_turn_base",
+      "a0_group": "A0_FAILED",
+      "a0_bfcl_passed": false,
+      "a0_error_type": "multi_turn:turn_count_mismatch",
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:turn_count_mismatch",
+      "strict_pred_category": "multi_turn_long_context",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 21,
+          "turn_index": 1,
+          "step_index": 20,
+          "action": "insert_after",
+          "tool_name": "cd",
+          "patched_arguments": {
+            "folder": "Projects"
+          }
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:turn_count_mismatch",
+      "relaxed_error_message": "Turn count mismatch.",
+      "relaxed_prop_passed": false,
+      "relaxed_pred_category": "multi_turn_base",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The user's requests are clear and map directly to available tools. The failure occurred because the model failed to execute the final steps of the multi-turn sequence (specifically the 'wc' operation), rather than due to missing functions, missing parameters, or excessive context complexity. The model simply failed to complete the full task trajectory.",
+      "relaxed_patches_count": 1,
+      "relaxed_patches": [
+        {
+          "call_id": 21,
+          "turn_index": 1,
+          "step_index": 20,
+          "action": "insert_after",
+          "tool_name": "wc",
+          "patched_arguments": {
+            "file_name": "summary.txt",
+            "mode": "c"
+          }
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_trajectory_sequential_structure",
+          "verdict": "REAL_BUG",
+          "evidence": "The user explicitly requested to 'tally up the number of characters in summary.txt' in the final turn, but the model failed to execute the 'wc' tool."
+        }
+      ],
+      "tokens_total": 20281
+    },
+    {
+      "id": "multi_turn_long_context_2",
+      "true_category": "multi_turn_long_context",
+      "a0_group": "A0_FAILED",
+      "a0_bfcl_passed": false,
+      "a0_error_type": "multi_turn:execution_response_mismatch",
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:execution_response_mismatch",
+      "strict_pred_category": "multi_turn_long_context",
+      "strict_patches_count": 0,
+      "strict_patches": [],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:execution_response_mismatch",
+      "relaxed_error_message": "Model response execution results so far does not contain all the ground truth response execution results for turn 2.",
+      "relaxed_prop_passed": false,
+      "relaxed_pred_category": "multi_turn_long_context",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The task involves 5 turns with a complex sequence of file system operations (cd, touch, echo, find, cp, mv, cat, diff). The model struggled to maintain the correct state of the file system, leading to redundant and incorrect tool calls (e.g., multiple failed attempts to copy/move files into an 'Archived' directory). The failure in the test suite indicates a breakdown in managing the multi-turn trajectory and state tracking across these operations.",
+      "relaxed_patches_count": 0,
+      "relaxed_patches": [],
+      "relaxed_analysis": [
+        {
+          "failure": "test_trajectory_structure_and_text_responses",
+          "verdict": "SPEC_ERROR",
+          "evidence": "The property test failure is a structural assertion error regarding the return type of the trajectory object, which is an artifact of the test suite's internal validation logic rather than a violation of the tool schemas or user instructions."
+        }
+      ],
+      "tokens_total": 28162
+    },
+    {
+      "id": "multi_turn_long_context_4",
+      "true_category": "multi_turn_long_context",
+      "a0_group": "A0_FAILED",
+      "a0_bfcl_passed": false,
+      "a0_error_type": "multi_turn:instance_state_mismatch",
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:instance_state_mismatch",
+      "strict_pred_category": "multi_turn_base",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 15,
+          "turn_index": 2,
+          "step_index": 2,
+          "action": "modify",
+          "old_tool": "post_tweet",
+          "new_tool": "post_tweet",
+          "patched_arguments": {
+            "content": "Initial report content\nMore unsorted data\nUnsorted data",
+            "tags": [
+              "#currenttechtrend"
+            ],
+            "mentions": [
+              "@Julia"
+            ]
+          }
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:instance_state_mismatch",
+      "relaxed_error_message": "Model instance for GorillaFileSystem does not match the state with ground truth instance.",
+      "relaxed_prop_passed": false,
+      "relaxed_pred_category": "multi_turn_base",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The user's request was clear and the tools were available. The failure occurred because the model provided incorrect argument values (passing a mention '@currenttechtrend' into the 'tags' parameter, which requires a '#' prefix, and failing to correctly format the 'mentions' parameter). This is a standard multi-turn execution error where the model failed to follow the parameter constraints defined in the schema.",
+      "relaxed_patches_count": 1,
+      "relaxed_patches": [
+        {
+          "call_id": 15,
+          "turn_index": 2,
+          "step_index": 2,
+          "action": "modify",
+          "old_tool": "post_tweet",
+          "new_tool": "post_tweet",
+          "patched_arguments": {
+            "content": "Initial report content\nMore unsorted data\nUnsorted data",
+            "tags": [
+              "#currenttechtrend"
+            ],
+            "mentions": [
+              "Julia"
+            ]
+          }
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_trajectory_turns_and_calls",
+          "verdict": "REAL_BUG",
+          "evidence": "The 'post_tweet' tool schema requires tags to start with '#' and mentions to start with '@'. The model incorrectly passed '@currenttechtrend' as a tag and included the '@' symbol in the 'mentions' list, which the schema implies should be the username itself."
+        }
+      ],
+      "tokens_total": 31939
+    },
+    {
+      "id": "multi_turn_miss_func_0",
+      "true_category": "multi_turn_miss_func",
+      "a0_group": "A0_FAILED",
+      "a0_bfcl_passed": false,
+      "a0_error_type": "multi_turn:instance_state_mismatch",
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:execution_response_mismatch",
+      "strict_pred_category": "multi_turn_miss_func",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 32,
+          "turn_index": 3,
+          "step_index": 5,
+          "action": "delete",
+          "old_tool": "sort"
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:instance_state_mismatch",
+      "relaxed_error_message": "Model instance for GorillaFileSystem does not match the state with ground truth instance.",
+      "relaxed_prop_passed": false,
+      "relaxed_pred_category": "multi_turn_miss_func",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The user requested a 'sort' operation in turn 3, which is not present in the provided tool schemas. The property test failure explicitly confirms an AssertionError because 'sort' is not in the list of valid tool names.",
+      "relaxed_patches_count": 0,
+      "relaxed_patches": [],
+      "relaxed_analysis": [
+        {
+          "failure": "test_tool_schemas_and_call_existence",
+          "verdict": "SPEC_ERROR",
+          "evidence": "The property test fails because it expects a 'sort' tool which does not exist in the provided tool schemas; the user's request for sorting cannot be fulfilled by the available tools, and the model's attempt to call a non-existent function is a result of the test's over-strict expectation."
+        },
+        {
+          "failure": "test_workflow_required_actions_and_parameters",
+          "verdict": "SPEC_ERROR",
+          "evidence": "The property test fails for the same reason as above, asserting that 'sort' must be present in the tool map, which is a flaw in the test specification given the provided tool schemas."
+        }
+      ],
+      "tokens_total": 32382
+    },
+    {
+      "id": "multi_turn_miss_func_4",
+      "true_category": "multi_turn_miss_func",
+      "a0_group": "A0_FAILED",
+      "a0_bfcl_passed": false,
+      "a0_error_type": "multi_turn:instance_state_mismatch",
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:instance_state_mismatch",
+      "strict_pred_category": "multi_turn_miss_func",
+      "strict_patches_count": 2,
+      "strict_patches": [
+        {
+          "call_id": 13,
+          "turn_index": 2,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "sort"
+        },
+        {
+          "call_id": 21,
+          "turn_index": 3,
+          "step_index": 5,
+          "action": "modify",
+          "old_tool": "post_tweet",
+          "new_tool": "post_tweet",
+          "patched_arguments": {
+            "content": "Initial report content Unsorted data More unsorted data",
+            "tags": [
+              "#currenttechtrend"
+            ],
+            "mentions": [
+              "@Julia"
+            ]
+          }
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:instance_state_mismatch",
+      "relaxed_error_message": "Model instance for GorillaFileSystem does not match the state with ground truth instance.",
+      "relaxed_prop_passed": true,
+      "relaxed_pred_category": "multi_turn_miss_func",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The model attempted to call a 'sort' function, which does not exist in the provided tool schemas, leading to an AssertionError. Additionally, the model failed to follow parameter constraints for 'post_tweet' (tags must start with '#'), which is a secondary issue, but the primary failure is the invocation of a non-existent tool.",
+      "relaxed_patches_count": 2,
+      "relaxed_patches": [
+        {
+          "call_id": 13,
+          "turn_index": 2,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "sort"
+        },
+        {
+          "call_id": 21,
+          "turn_index": 3,
+          "step_index": 5,
+          "action": "modify",
+          "old_tool": "post_tweet",
+          "new_tool": "post_tweet",
+          "patched_arguments": {
+            "content": "Initial report content Unsorted data More unsorted data",
+            "tags": [
+              "#currenttechtrend"
+            ]
+          }
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_tool_schemas_and_call_validity",
+          "verdict": "REAL_BUG",
+          "evidence": "The model attempted to call a 'sort' function, which is not defined in the provided tool schemas."
+        },
+        {
+          "failure": "test_task_specific_tool_calls_and_formal_spec",
+          "verdict": "REAL_BUG",
+          "evidence": "The 'tags' parameter in 'post_tweet' requires values to start with '#', but the model provided 'currenttechtrend' without the prefix."
+        }
+      ],
+      "tokens_total": 31076
+    },
+    {
+      "id": "multi_turn_miss_func_13",
+      "true_category": "multi_turn_miss_func",
+      "a0_group": "A0_FAILED",
+      "a0_bfcl_passed": false,
+      "a0_error_type": "multi_turn:instance_state_mismatch",
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:instance_state_mismatch",
+      "strict_pred_category": "multi_turn_miss_func",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 16,
+          "turn_index": 1,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "tail"
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:instance_state_mismatch",
+      "relaxed_error_message": "Model instance for GorillaFileSystem does not match the state with ground truth instance.",
+      "relaxed_prop_passed": false,
+      "relaxed_pred_category": "multi_turn_miss_func",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The diagnostic report explicitly states 'AssertionError: Tool tail is not present in available tool schemas.' The model attempted to call 'tail', which is not defined in the provided tool library. The user's request for the 'last line' of a file should have been handled using existing tools like 'wc' (to count lines) and 'grep' or 'echo'/'cat' logic, or by recognizing the limitation of the provided toolset.",
+      "relaxed_patches_count": 1,
+      "relaxed_patches": [
+        {
+          "call_id": 16,
+          "turn_index": 1,
+          "step_index": 0,
+          "action": "delete",
+          "old_tool": "tail"
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_tool_schemas_and_calls_validity",
+          "verdict": "REAL_BUG",
+          "evidence": "The model attempted to call 'tail', which is not defined in the provided tool schemas, violating the category-specific directive for 'multi_turn_miss_func'."
+        },
+        {
+          "failure": "test_trajectory_and_text_responses",
+          "verdict": "SPEC_ERROR",
+          "evidence": "The test failure is due to an incorrect assertion regarding the structure of the trajectory list, which is a flaw in the test implementation rather than the model's output."
+        }
+      ],
+      "tokens_total": 30789
+    },
+    {
+      "id": "multi_turn_miss_param_3",
+      "true_category": "multi_turn_miss_param",
+      "a0_group": "A0_FAILED",
+      "a0_bfcl_passed": false,
+      "a0_error_type": "multi_turn:instance_state_mismatch",
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:instance_state_mismatch",
+      "strict_pred_category": "multi_turn_base",
+      "strict_patches_count": 2,
+      "strict_patches": [
+        {
+          "call_id": 1,
+          "turn_index": 1,
+          "step_index": 0,
+          "action": "modify",
+          "old_tool": "mkdir",
+          "new_tool": "mkdir",
+          "patched_arguments": {
+            "dir_name": "backup_tests"
+          }
+        },
+        {
+          "call_id": 7,
+          "turn_index": 1,
+          "step_index": 6,
+          "action": "modify",
+          "old_tool": "mkdir",
+          "new_tool": "mkdir",
+          "patched_arguments": {
+            "dir_name": "backup_tests"
+          }
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:instance_state_mismatch",
+      "relaxed_error_message": "Model instance for GorillaFileSystem does not match the state with ground truth instance.",
+      "relaxed_prop_passed": true,
+      "relaxed_pred_category": "multi_turn_base",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The user's request was clear and the tools required to fulfill it (find, mkdir, cp) were available. The failure occurred because the model hallucinated a directory name ('gathered_files') instead of using the one explicitly provided by the user in the final turn ('backup_tests'). This is a failure of instruction following and state management within a standard multi-turn sequence, not a missing function, missing parameter, or excessive context complexity.",
+      "relaxed_patches_count": 2,
+      "relaxed_patches": [
+        {
+          "call_id": 1,
+          "turn_index": 1,
+          "step_index": 0,
+          "action": "modify",
+          "old_tool": "mkdir",
+          "new_tool": "mkdir",
+          "patched_arguments": {
+            "dir_name": "backup_tests"
+          }
+        },
+        {
+          "call_id": 7,
+          "turn_index": 1,
+          "step_index": 6,
+          "action": "modify",
+          "old_tool": "mkdir",
+          "new_tool": "mkdir",
+          "patched_arguments": {
+            "dir_name": "backup_tests"
+          }
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_backup_tests_directory_creation",
+          "verdict": "REAL_BUG",
+          "evidence": "The user explicitly requested the folder name 'backup_tests' in the final turn, but the model used 'gathered_files' in the mkdir call."
+        }
+      ],
+      "tokens_total": 19663
+    },
+    {
+      "id": "multi_turn_miss_param_14",
+      "true_category": "multi_turn_miss_param",
+      "a0_group": "A0_FAILED",
+      "a0_bfcl_passed": false,
+      "a0_error_type": "multi_turn:instance_state_mismatch",
+      "strict_bfcl_passed": false,
+      "strict_error_type": "multi_turn:instance_state_mismatch",
+      "strict_pred_category": "multi_turn_base",
+      "strict_patches_count": 1,
+      "strict_patches": [
+        {
+          "call_id": 3,
+          "turn_index": 2,
+          "step_index": 0,
+          "action": "modify",
+          "old_tool": "tail",
+          "new_tool": "tail",
+          "patched_arguments": {
+            "file_name": "report.csv",
+            "lines": 5
+          }
+        }
+      ],
+      "relaxed_bfcl_passed": false,
+      "relaxed_error_type": "multi_turn:instance_state_mismatch",
+      "relaxed_error_message": "Model instance for GorillaFileSystem does not match the state with ground truth instance.",
+      "relaxed_prop_passed": true,
+      "relaxed_pred_category": "multi_turn_base",
+      "relaxed_cat_confidence": "HIGH",
+      "relaxed_cat_reasoning": "The task involves a sequence of standard file system and messaging operations. The failure occurred because the model failed to adhere to the specific parameter constraint ('exactly 5 lines') requested by the user in turn 4, defaulting to the tool's default value of 10 instead. All necessary tools were available and the parameters were provided, making this a base multi-turn execution error.",
+      "relaxed_patches_count": 1,
+      "relaxed_patches": [
+        {
+          "call_id": 3,
+          "turn_index": 2,
+          "step_index": 0,
+          "action": "modify",
+          "old_tool": "tail",
+          "new_tool": "tail",
+          "patched_arguments": {
+            "file_name": "report.csv",
+            "lines": 5
+          }
+        }
+      ],
+      "relaxed_analysis": [
+        {
+          "failure": "test_formal_spec_operations_and_invariants",
+          "verdict": "REAL_BUG",
+          "evidence": "The user explicitly requested 'exactly 5 lines' in turn 4, but call #3 (the first tail call) used the default value of 10 instead of 5."
+        }
+      ],
+      "tokens_total": 26522
+    }
+  ]
+}

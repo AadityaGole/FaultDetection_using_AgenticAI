@@ -1,0 +1,298 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{balance}
+
+\begin{document}
+
+\title{Fault Detection Using Agentic AI}
+
+\author{\IEEEauthorblockN{Aaditya Gole}
+\IEEEauthorblockA{\textit{IITB-CSE}\\
+Email: aaditya.gole@iiitb.ac.in}
+\and
+\IEEEauthorblockN{Chandrima Nandi}
+\IEEEauthorblockA{\textit{IITB-CSE}\\
+Email: chandrima.nandi@i@iiitb.ac.in}}
+
+\maketitle
+
+\begin{abstract}
+Multi-agent LLM coding frameworks commonly use self-generated unit tests to find and fix bugs iteratively, but example tests written by the same model family often share the coding agent's blind spots. We extend AgentCoder with a three-stage formal specification pipeline (Annotation $\rightarrow$ Lifting $\rightarrow$ Translation) and property-based testing (PBT): Hypothesis fuzzing for Python synthesis and deterministic pytest checks for multi-turn tool trajectories. Running entirely on free-tier APIs (\texttt{liquid/lfm-2.5-2.6b:free} on Kilo Gateway; \texttt{gemini-3.5-flash-lite} and \texttt{gemini-3.1-flash-lite} on Google AI Studio), this setup improves over Vanilla AgentCoder on MBPP (50.2\% $\rightarrow$ 63.42\%, and 71.6\% in deep-dive runs), DS-1000 (1.9\% $\rightarrow$ 11.2\%), and API-Bank Level 1 (7.2\% $\rightarrow$ 47.87\%). We also test the same property-critic idea on 80 tasks from the Berkeley Function Calling Leaderboard (BFCL) multi-turn benchmark. Iterating the BFCL test-generation prompt from v1 to v3 raises test validity from 33.3\% to 58.8\% (61.3\% in v2) with 69.7\% fault-detection precision, and in-place JSON patching fixes the turn-collapse crashes caused by full trajectory rewrites (raising \texttt{miss\_param} from 10.0\% to 20.0\% in focused runs). Across the full 80-task benchmark, however, a 5-arm controlled study, a two-stage category-guided pipeline (23.8\% vs.\ 32.5\% baseline), a no-hallucination prompt ablation (18.8\% vs.\ 18.8\%), and a fresh 12-task rerun show that property-test feedback does not yet beat the unrepaired baseline (while an oracle arm reaches 39.6\%). We trace this negative result to static Turn-0 tool schemas missing dynamically added tools and to zero state assertions on the mock backend.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Agentic AI, Fault Detection, Formal Specifications, Property-Based Testing, Code Generation, BFCL Multi-Turn Tool Use
+\end{IEEEkeywords}
+
+\section{Introduction}
+Multi-agent coding systems such as AgentCoder~[TODO] pair a programmer agent with a test-generation agent in an iterative repair loop. This works well on straightforward problems, yet example-based tests written from the same task prompt often suffer from confirmation bias: if the programmer misses an empty-list edge case, a tensor shape constraint, or a missing tool parameter, the test generator frequently makes the same omission.
+
+In this project, we build and evaluate an extended version of AgentCoder (Extended AgentCoder 2.0) that generates a structured formal specification~[TODO] before running property-based tests~[TODO]. We test the framework first on standalone code and API benchmarks—MBPP, DS-1000, and API-Bank~[TODO]—and then adapt the property-critic loop to stateful multi-turn tool calling on BFCL~[TODO].
+
+Our work makes four concrete findings:
+\begin{enumerate}
+    \item Adding pre-code requirement analysis, formal specifications, and Hypothesis property tests raises pass rates on MBPP (+13.2 to +21.4\,pp), DS-1000 (1.9\% $\rightarrow$ 11.2\%), and API-Bank Level~1 (7.2\% $\rightarrow$ 47.87\%) using only free-tier models.
+    \item Iterating the BFCL property-test prompt from v1 to v3 fixes \texttt{KeyError} crashes and rigid workflow checks, lifting test validity from 33.3\% to 58.8\% (61.3\% in v2) with 69.7\% precision on official BFCL failures.
+    \item Replacing full-trajectory LLM rewrites with indexed in-place JSON patches (\texttt{modify}, \texttt{delete}, \texttt{insert\_after}) eliminates turn-length mismatches (0\% $\rightarrow$ 100\% evaluator compatibility).
+    \item Controlled experiments on 80 BFCL tasks show that prompt-level tuning alone (including category sorting and removing anti-hallucination rules) fails to improve overall BFCL accuracy, because static Turn-0 schemas hide dynamically unlocked tools and static checks miss mock backend state drift.
+\end{enumerate}
+
+\section{System Design and Prompt Iterations}
+
+\subsection{Extended AgentCoder 2.0 for Code and API Synthesis}
+Fig.~\ref{fig:ext_arch} shows the verification pipeline used for MBPP, DS-1000, and API-Bank. Before any code is generated, a requirement analyzer distills constraints from the prompt and a pre-code test planner lists observable normal and boundary cases. In parallel with concrete unit-test generation, candidate code and task text pass through a three-stage formal specification module (\texttt{Annotation} $\rightarrow$ \texttt{Lifting} $\rightarrow$ \texttt{Translation})~[TODO] that produces schema-validated JSON contracts (\texttt{Precondition}, \texttt{Function}, \texttt{Postcondition}, and \texttt{invariants}). A property-test agent converts those contracts into bounded Hypothesis checks (\texttt{max\_examples=30}, \texttt{deadline=1500\,ms}). Both test suites run in isolated subprocesses, and any tracebacks or counterexamples are sent back to the programmer agent for repair.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\columnwidth]{figures/pipeline_extended_agentcoder.png}
+    \caption{Extended AgentCoder 2.0 pipeline for MBPP, DS-1000, BigCodeBench, and API-Bank.}
+    \label{fig:ext_arch}
+\end{figure}
+
+\subsection{Adapting Property Tests to BFCL Multi-Turn Trajectories}
+Unlike Python functions in MBPP, BFCL evaluates saved multi-turn tool-call trajectories against mock APIs, so Hypothesis fuzzing does not apply directly. Instead, \texttt{bfcl\_property\_test\_prompt.txt} generates deterministic pytest assertions over the saved trajectory context (\texttt{CALLS}, \texttt{TOOL\_SCHEMAS}, \texttt{TRAJECTORY}, \texttt{TEXT\_RESPONSES}, and \texttt{FORMAL\_SPEC}). We revised this prompt three times:
+\begin{itemize}
+    \item \textbf{v1 (Pilot)}: Allowed direct dictionary indexing and exact hardcoded call workflows; 10 of 15 pilot suites failed (13 errors, including \texttt{KeyError} crashes and unsupported step assertions).
+    \item \textbf{v2 (Grounded Monolithic)}: Required defensive \texttt{.get()}/\texttt{in} lookups, iteration over \texttt{FORMAL\_SPEC["operations"]}, and non-vacuous assertions, raising suite validity to 61.3\% across 80 tasks.
+    \item \textbf{v3 (Atomic Checks)}: Split checks into at least two separate \texttt{test\_*} functions (schema validity, required actions, and argument rules) so one failing assertion does not mask another (58.8\% pass rate overall; 90.0\% on \texttt{base} and 85.0\% defect rejection on \texttt{miss\_func}).
+\end{itemize}
+
+\subsection{BFCL Repair Architectures (Gen 1 to Gen 3)}
+Fig.~\ref{fig:bfcl_evo} compares the three BFCL repair designs we tested. Generation~1 ran the trajectory generator and property tests side by side with no feedback loop (10.0\% on \texttt{miss\_param}). Generation~2 fed pytest errors back and asked the LLM to rewrite the full multi-turn JSON list; in practice, the model merged turns (e.g., 5 turns into 4) and dropped assistant text, causing the BFCL evaluator to abort on 0/9 repaired tasks. Generation~3 fixes this by numbering every tool call (\texttt{Call \#0..\#N}) and asking the repair agent only for small in-place JSON patches (\texttt{modify}, \texttt{delete}, \texttt{insert\_after}). Adding a source-of-truth priority order (user conversation and schemas above formal specs) and classifying failures as \texttt{REAL\_BUG}, \texttt{SPEC\_ERROR}, or \texttt{UNCLEAR} doubled \texttt{miss\_param} accuracy from 10.0\% to 20.0\% in focused testing while keeping 100\% of turn counts intact.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\columnwidth]{figures/pipeline_bfcl_evolution.png}
+    \caption{Three generations of BFCL repair: passive dual-branch (Gen 1), turn-collapsing full rewrites (Gen 2), and in-place surgical patching (Gen 3).}
+    \label{fig:bfcl_evo}
+\end{figure}
+
+\subsection{Two-Stage Category-Guided Repair with Error Codes}
+In our latest BFCL pipeline (Fig.~\ref{fig:two_stage}), failing tasks read \texttt{property\_test\_results.json} directly and tag each failure with a diagnostic code (\texttt{E\_TOOL\_NOT\_IN\_SCHEMA}, \texttt{E\_MISSING\_PARAM\_OR\_STEP}, \texttt{E\_ARG\_TYPE\_MISMATCH}, \texttt{E\_TRAJECTORY\_SEQUENCE}, \texttt{E\_TEST\_LOOKUP\_CRASH}, or \texttt{E\_TEST\_SYNTAX}). Repair then runs in two steps before re-scoring:
+\begin{enumerate}
+    \item \textbf{Prompt 1 (\texttt{bfcl\_category\_prompt.txt})}: Sorts the task into one of the four BFCL categories (\texttt{base}, \texttt{miss\_func}, \texttt{miss\_param}, or \texttt{long\_context}) and writes category-specific guidance to \texttt{category\_classification.json}.
+    \item \textbf{Prompt 2 (\texttt{bfcl\_repair\_prompt.txt})}: Uses that category context along with the per-testcase error codes and tracebacks to emit surgical patches (\texttt{repaired\_response.json}), followed by a second pytest run and official BFCL evaluation.
+\end{enumerate}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\columnwidth]{figures/pipeline_two_stage_bfcl.png}
+    \caption{Two-stage category-guided BFCL repair with JSON failure ingestion, diagnostic error codes, and post-repair verification.}
+    \label{fig:two_stage}
+\end{figure}
+
+\section{Experimental Setup}
+
+\subsection{Benchmarks and Answer-Blind Guardrails}
+We report results on MBPP (257 test tasks), DS-1000 (1,000 tasks across 7 Python libraries), API-Bank (Level 1: 389/399 turns; Level 2: 119/135 turns), and BFCL Multi-Turn (80 tasks: 20 each in \texttt{multi\_turn\_base}, \texttt{multi\_turn\_miss\_func}, \texttt{multi\_turn\_miss\_param}, and \texttt{multi\_turn\_long\_context}). For BFCL, gold trajectories are loaded only after all model responses and specs are saved (\texttt{gold\_loaded\_after\_generation = true}), and evaluation uses BFCL's official \texttt{multi\_turn\_checker}.
+
+\subsection{Free-Tier APIs and Evaluator Fix}
+Every run used free-tier OpenAI-compatible endpoints rather than paid credits:
+\begin{itemize}
+    \item \textbf{Kilo Gateway (\texttt{api.kilo.ai/api/gateway})}: Ran \texttt{liquid/lfm-2.5-2.6b:free} on MBPP, DS-1000, API-Bank, and an early 800-task BFCL run. Checking that 800-task run (396/800 reported) showed that BFCL did not sanitize colons (\texttt{:}) in model names when building Python \texttt{eval()} instance strings, causing 384/404 failures via \texttt{SyntaxError}. Because those errors came from the harness rather than the model, we moved BFCL experiments to Google AI Studio.
+    \item \textbf{Google AI Studio (\texttt{generativelanguage.googleapis.com/v1beta/openai/})}: Ran \texttt{gemini-3.5-flash-lite} for BFCL trajectory generation, formal specifications, and property tests (v1--v3), and \texttt{gemini-3.1-flash-lite} for downstream classification, repair, 5-arm runs, and ablations. We stayed under the 15\,RPM / 500\,RPD free-tier cap using 4.0--4.2\,s delays between calls and exponential backoff on 429/503 responses.
+\end{itemize}
+
+\subsection{Controlled 5-Arm Experiment and Follow-Up Ablations}
+To measure whether property-test feedback actually helps beyond a generic prompt, we tested five arms on the same 80 BFCL tasks across 3 seeds (\{42, 43, 44\}) and 2 repair rounds. Arms A1--A4 used byte-identical repair templates differing only in the \texttt{\{feedback\}} block, with automated checks confirming zero ground-truth leakage outside A3:
+\begin{itemize}
+    \item \textbf{A0}: Unrepaired baseline trajectory.
+    \item \textbf{A1}: Property-test failure traces from v3 suites.
+    \item \textbf{A2}: Fixed generic feedback asking the model to re-check schemas and user turns.
+    \item \textbf{A3 (ORACLE, Non-Deployable)}: Official BFCL mock checker error messages.
+    \item \textbf{A4}: Ablation keeping only superficial tool-presence and call-count property failures.
+\end{itemize}
+We also ran a 16-task \textbf{No-Hallucination Prompt Ablation} (8 A0-passing + 8 A0-failing) that deleted all ``do not hallucinate / never invent'' lines from both prompts, and a fresh 12-task full rerun (\textbf{\texttt{SUBSET\_12}}, 3 tasks per category) that regenerated code, formal specs, property tests, and error-code-guided repairs from scratch.
+
+\section{Results}
+
+\subsection{Code Synthesis and API-Bank}
+Table~\ref{tab:code_benchmarks} compares Vanilla and Extended AgentCoder 2.0 on code and single-turn API tasks. Adding formal specs and Hypothesis counterexamples raised MBPP from 50.2\% to 63.42\% (71.6\% in deep-dive runs), DS-1000 from 1.9\% to 11.2\%, and API-Bank Level~1 from 7.2\% to 47.87\%.
+
+\begin{table}[t]
+\centering
+\caption{Code Synthesis and API-Bank Results (Kilo Gateway)}
+\label{tab:code_benchmarks}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+\textbf{Benchmark} & \textbf{Method} & \textbf{Passed / Total} & \textbf{Accuracy} \\
+\midrule
+MBPP & Vanilla AgentCoder & 129 / 257 & 50.2\% \\
+MBPP & \textbf{Extended 2.0} & \textbf{163 / 257} \textit{(184)} & \textbf{63.42\%} \textit{(71.6\%)} \\
+\midrule
+DS-1000 & Vanilla AgentCoder & 19 / 1,000 & 1.9\% \\
+DS-1000 & \textbf{Extended 2.0} & \textbf{112 / 1,000} & \textbf{11.2\%} \\
+\midrule
+API-Bank L1 & Vanilla AgentCoder & 28 / 389 turns & 7.2\% \\
+API-Bank L1 & \textbf{Extended 2.0 v4} & \textbf{191 / 399 turns} & \textbf{47.87\%} \\
+\midrule
+API-Bank L2 & Vanilla AgentCoder & 18 / 119 turns & 15.1\% \\
+API-Bank L2 & \textbf{Extended 2.0 v4} & \textbf{22 / 135 turns} & \textbf{16.30\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{BFCL Property-Test Prompt Evolution}
+Table~\ref{tab:prompt_evo} summarizes pytest pass rates across v1, v2, and v3 alongside the unrepaired BFCL baseline (A0). Moving from v1 to v2 lifted test suite reliability from 33.3\% to 61.3\%. Splitting checks into atomic functions in v3 kept overall suite reliability at 58.8\% (47/80) while catching 85.0\% of faulty \texttt{miss\_func} trajectories.
+
+\begin{table}[t]
+\centering
+\caption{BFCL Property Test Pass Rates Across Prompt Versions}
+\label{tab:prompt_evo}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Category} & \textbf{v1 (Pilot)} & \textbf{v2 (Grounded)} & \textbf{v3 (Atomic)} & \textbf{BFCL A0} \\
+\midrule
+\texttt{base} & 1/5 (20\%) & 16/20 (80\%) & 18/20 (90\%) & 9/20 (45\%) \\
+\texttt{miss\_func} & 1/5 (20\%) & 4/20 (20\%) & 3/20 (15\%) & 5/20 (25\%) \\
+\texttt{miss\_param} & 3/5 (60\%) & 15/20 (75\%) & 11/20 (55\%) & 4/20 (20\%) \\
+\texttt{long\_ctx} & --- & 14/20 (70\%) & 15/20 (75\%) & 8/20 (40\%) \\
+\midrule
+\textbf{Total} & \textbf{5/15 (33.3\%)} & \textbf{49/80 (61.3\%)} & \textbf{47/80 (58.8\%)} & \textbf{26/80 (32.5\%)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Controlled 5-Arm Experiment and Detector Quality}
+Table~\ref{tab:arms} reports 3-seed mean pass rates for Arms A0--A4, and Table~\ref{tab:detector} shows how well v3 property-test failures predict official BFCL failures on A0 trajectories. Three observations stand out:
+\begin{enumerate}
+    \item \textbf{A1 does not beat A0 or A2}: Property-critic repair averaged 29.6\%, slightly below unpatched A0 (32.5\%, exact McNemar $p=1.000$, 95\% CI $[-3.8\%, 0.0\%]$) and generic feedback A2 (32.9\%, $p=1.000$). With generic feedback, the conservative patcher usually returned \texttt{[]}, avoiding regressions, while A1 broke \texttt{multi\_turn\_miss\_param\_11}.
+    \item \textbf{Oracle gap}: Official checker feedback (A3) reached 37.9\% in Round~1 and 39.6\% in Round~2 (+4 fixed, 0 broken), showing a 6.6--8.3\,pp gap over A1.
+    \item \textbf{Low recall from missing state checks}: Property tests reached 69.7\% precision ($\text{TP}=23, \text{FP}=10$), but 0\% of generated tests checked post-execution mock state, leaving 31 BFCL failures undetected (42.6\% recall; F1 $= 0.529$).
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Controlled 5-Arm BFCL Experiment (80 Tasks $\times$ 3 Seeds)}
+\label{tab:arms}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Arm} & \textbf{R1 / 80} & \textbf{R1 Rate} & \textbf{R2 Rate} & \textbf{Tokens (R1)} \\
+\midrule
+\textbf{A0} (Baseline) & 26.0 & 32.5\% & 32.5\% & 0 \\
+\textbf{A1} (Property Critic) & 23.7 & 29.6\% & 29.6\% & 214,957 \\
+\textbf{A2} (Generic Feedback) & 26.3 & 32.9\% & 32.9\% & 203,993 \\
+\textbf{A3} (ORACLE, Non-Depl.) & \textbf{30.3} & \textbf{37.9\%} & \textbf{39.6\%} & 458,292 \\
+\textbf{A4} (Superficial Only) & 22.0 & 27.5\% & 27.5\% & 107,998 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Property Test Detector Quality on A0 Trajectories ($N{=}80$)}
+\label{tab:detector}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Property Suite Verdict} & \textbf{BFCL Fail} & \textbf{BFCL Pass} \\
+\midrule
+Property Failed (Alarm) & \textbf{23} (TP) & \textbf{10} (FP) \\
+Property Passed (No Alarm) & \textbf{31} (FN) & \textbf{16} (TN) \\
+\midrule
+\multicolumn{3}{c}{\textbf{Precision}: 69.7\% \quad \textbf{Recall}: 42.6\% \quad \textbf{F1}: 0.529} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Two-Stage Repair, Prompt Ablation, and \texttt{SUBSET\_12} Rerun}
+Across all 80 tasks, the two-stage category-guided pipeline scored 19/80 (23.8\%): \texttt{base} held at 9/20, \texttt{miss\_param} dropped to 3/20, \texttt{long\_context} dropped to 7/20, and \texttt{miss\_func} fell from 5/20 to 0/20 despite 76.5\% classifier recall (13/17) on \texttt{miss\_func}. Table~\ref{tab:ablations} summarizes both follow-up checks. Removing the explicit ``do not hallucinate / never invent'' lines made no difference on the 16-task ablation: both strict and relaxed prompts scored 3/16 (18.8\%) against 8/16 (50.0\%) A0, breaking the same five passing tasks. On the fresh \texttt{SUBSET\_12} rerun (Table~\ref{tab:subset12}), refinement increased property-test passes on 4 of the 6 failing suites (\texttt{base\_10}, \texttt{miss\_func\_3}, \texttt{miss\_func\_0}, and \texttt{miss\_param\_1}), yet BFCL accuracy moved from 5/12 (41.7\%) to 4/12 (33.3\%).
+
+\begin{table}[t]
+\centering
+\caption{Ablations: Two-Stage, No-Hallucination, and Fresh Rerun}
+\label{tab:ablations}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Experiment} & \textbf{Scale} & \textbf{A0 / Before} & \textbf{After Repair} \\
+\midrule
+Monolithic Classified & 80 & 26/80 (32.5\%) & 25/80 (31.2\%) \\
+Two-Stage Category-Guided & 80 & 26/80 (32.5\%) & 19/80 (23.8\%) \\
+No-Hallucination (Strict) & 16 & 8/16 (50.0\%) & 3/16 (18.8\%) \\
+No-Hallucination (Relaxed) & 16 & 8/16 (50.0\%) & 3/16 (18.8\%) \\
+\texttt{SUBSET\_12} Fresh Full Rerun & 12 & 5/12 (41.7\%) & 4/12 (33.3\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Fresh End-to-End \protect\texttt{SUBSET\_12} Results (Before vs.\ After Repair)}
+\label{tab:subset12}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Problem ID} & \textbf{Prop Pre} & \textbf{BFCL Pre} & \textbf{Prop Post} & \textbf{BFCL Post} \\
+\midrule
+\texttt{base\_3} & 2/2 & PASS & 2/2 & PASS \\
+\texttt{base\_1} & 4/4 & PASS & 4/4 & PASS \\
+\texttt{base\_10} & 4/10 & FAIL & 7/10 & FAIL \\
+\texttt{miss\_func\_3} & 1/3 & PASS & \textbf{3/3} & \textbf{FAIL} \\
+\texttt{miss\_func\_0} & 2/3 & FAIL & 3/3 & FAIL \\
+\texttt{miss\_func\_1} & 2/2 & FAIL & 2/2 & FAIL \\
+\texttt{miss\_param\_1} & 3/4 & PASS & 4/4 & PASS \\
+\texttt{miss\_param\_11} & 1/2 & FAIL & 1/2 & FAIL \\
+\texttt{miss\_param\_3} & 1/2 & FAIL & 1/2 & FAIL \\
+\texttt{long\_ctx\_3} & 2/2 & PASS & 2/2 & PASS \\
+\texttt{long\_ctx\_17} & 4/4 & FAIL & 4/4 & FAIL \\
+\texttt{long\_ctx\_4} & 4/4 & FAIL & 4/4 & FAIL \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Monotonic Refinement Loop and Multi-Turn Guardrails (V1--V5.1)}
+Following the regressions in Table~\ref{tab:subset12}, we evaluated seven iterative upgrades on \texttt{SUBSET\_12} (\texttt{gemini-3.5-flash-lite}, answer-blind) combining a monotonic rollback score $(\text{\#pass}, -\text{fail}, -\text{penalty})$ with turn-level guardrails and simulated mock execution (Table~\ref{tab:v1_v5}):
+\begin{itemize}
+    \item \textbf{V1--V3a}: Introduced monotonic rollback, holdout turn awareness (\texttt{EXPECTED\_TURN\_COUNT}), and an \texttt{extra\_penalty} gate (\texttt{turn\_emptied\_by\_patch}), stopping turn-count collapses on \texttt{miss\_func\_3} while still regressing 1--2 tasks per run.
+    \item \textbf{V3b}: Added \texttt{RUNTIME\_AVAILABLE\_TOOLS} (via \texttt{involved\_classes}) and deterministic guards against deleting unlocked runtime tools or corrupting identifiers, bringing regressions down to \textbf{0/5} (BFCL 5/12 $\rightarrow$ 5/12; Prop 33/43 $\rightarrow$ 37/43).
+    \item \textbf{V4--V5}: Integrated mock state diffs (\texttt{initial\_config} to final state), execution output traces, an online duplicate-error circuit breaker during generation, and closed-loop prefix replay + turn re-rollout. Fixing the replay tuple return in V5 produced our first truncated-episode rescue (\texttt{multi\_turn\_miss\_param\_3}, 2/3 $\rightarrow$ 3/3 turns, FAIL $\rightarrow$ PASS) and reached 35/39 (89.7\%) on property tests, though aggressive re-rollout and a hashtag patch regressed \texttt{base\_1} and \texttt{miss\_param\_11}.
+    \item \textbf{V5.1}: Restricted re-rollouts to truncated or unrecovered error turns and added a deterministic \texttt{tag\_duplicated\_into\_content} guard, restoring \textbf{0/5 regressions} (BFCL 5/12 $\rightarrow$ 5/12; Prop 31/39 $\rightarrow$ 33/39, 84.6\%; 25/25 unit tests passing).
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Monotonic Refinement Loop Progression on \protect\texttt{SUBSET\_12}}
+\label{tab:v1_v5}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Version} & \textbf{Prop Pre $\rightarrow$ Post} & \textbf{BFCL Pre $\rightarrow$ Post} & \textbf{Regressions} \\
+\midrule
+\textbf{V1} (Monotonic v5) & 32/39 $\rightarrow$ 35/39 & 7/12 $\rightarrow$ 6/12 & 1 \\
+\textbf{V2} (Prompt Overhaul) & 32/43 $\rightarrow$ 37/43 & 6/12 $\rightarrow$ 4/12 & 2 \\
+\textbf{V3a} (Holdout + Empty Guard) & 36/45 $\rightarrow$ 38/45 & 6/12 $\rightarrow$ 4/12 & 2 \\
+\textbf{V3b} (+ Runtime Tools) & 33/43 $\rightarrow$ 37/43 & 5/12 $\rightarrow$ 5/12 & \textbf{0} \\
+\textbf{V4} (+ State Diff \& Replay) & 31/39 $\rightarrow$ 32/39 & 5/12 $\rightarrow$ 5/12 & \textbf{0} \\
+\textbf{V5} (Replay Fix; 1 Rescue) & 31/39 $\rightarrow$ \textbf{35/39} & 5/12 $\rightarrow$ 4/12 & 2 \\
+\textbf{V5.1} (Gated Reroll + Tag Guard) & 31/39 $\rightarrow$ 33/39 & 5/12 $\rightarrow$ 5/12 & \textbf{0} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Why Single-Shot Repair Regressed and Verified Fixes}
+Inspecting the 7 broken tasks in the 80-task two-stage run and the flip on \texttt{miss\_func\_3} in Table~\ref{tab:subset12} points to two concrete causes:
+\begin{enumerate}
+    \item \textbf{Turn-0 schema blindness in \texttt{miss\_func} (5 of 7 regressions)}: In BFCL \texttt{miss\_func} tasks, missing functions such as \texttt{find}, \texttt{mkdir}, \texttt{post\_tweet}, and \texttt{ls} are withheld in Turn~0 and provided dynamically in Turn~1 or Turn~2. Because \texttt{TOOL\_SCHEMAS} passed only Turn-0 tools to the property tests and repair agent, valid later-turn calls failed schema checks. Even after removing all ``no hallucination'' wording, the repair model deleted those calls, leaving empty turns (\texttt{[]}) that BFCL rejects with \texttt{empty\_turn\_model\_response}. This is visible on \texttt{miss\_func\_3} in Table~\ref{tab:subset12}, where deleting \texttt{find} pushed pytest passes from 1/3 to 3/3 while flipping BFCL from PASS to FAIL.
+    \item \textbf{Over-strict \texttt{SPEC\_ERROR} acceptance (2 of 7 regressions)}: On \texttt{miss\_param\_11} and \texttt{long\_context\_17}, the repair model followed wrong pytest string assertions (\texttt{\#fileshowcase} in \texttt{content} instead of \texttt{tags}; \texttt{Kelly Total Score: 96} in \texttt{user\_name}) and corrupted working calls.
+\end{enumerate}
+
+The V3b--V5.1 progression (Table~\ref{tab:v1_v5}) validates three structural fixes for these faults: (a) exposing \texttt{RUNTIME\_AVAILABLE\_TOOLS} so dynamically unlocked tools are not deleted; (b) enforcing deterministic structural guards (\texttt{turn\_emptied\_by\_patch}, \texttt{tag\_duplicated\_into\_content}); and (c) using a monotonic rollback score plus gated closed-loop turn re-rollouts, which lowered regressions to \textbf{0/5} while demonstrating truncated-episode recovery (\texttt{miss\_param\_3} in V5).
+
+\section{Conclusion}
+Separating formal specifications and Hypothesis property tests from candidate code generation yielded clear accuracy gains on MBPP (+13.2 to +21.4\,pp), DS-1000 (1.9\% $\rightarrow$ 11.2\%), and API-Bank Level~1 (7.2\% $\rightarrow$ 47.87\%) using free-tier LLMs. On stateful multi-turn BFCL trajectories, atomic property tests detected errors with 69.7\% precision and in-place surgical patches prevented turn-collapse failures, yet naive single-shot repair still underperformed the raw baseline (23.8\%--31.2\% vs.\ 32.5\% and 39.6\% oracle). Subsequent upgrades on \texttt{SUBSET\_12} (V3b--V5.1) confirm that adding runtime tool schemas, deterministic patch guards, simulated state diffs, and monotonic rollback gating eliminates regressions (0/5) and raises property-test pass rates to 84.6\%--89.7\%, pointing to base multi-turn step completion as the main remaining bottleneck.
+
+\balance
+\begin{thebibliography}{1}
+\bibitem{todo}
+TODO: Add verified references (AgentCoder, formal specification pipeline, property-based testing, and benchmark papers).
+\end{thebibliography}
+
+\end{document}

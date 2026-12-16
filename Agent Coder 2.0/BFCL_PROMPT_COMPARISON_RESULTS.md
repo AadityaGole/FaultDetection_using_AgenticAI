@@ -290,3 +290,131 @@ A forensic audit of all 20 task trajectories revealed the exact root causes limi
   * Prompt: [`prompts/bfcl_repair_prompt.txt`](./prompts/bfcl_repair_prompt.txt)
   * Pipeline Runner: [`bfcl_pipeline_runner.py`](./bfcl_pipeline_runner.py)
 
+---
+
+## 10. Monotonic Refinement Loop & Multi-Turn Architectural Upgrades (`SUBSET_12`, Versions V1–V4)
+
+### A. Summary of Refinement Loop Versions Evaluated on `SUBSET_12`
+
+All experiments below evaluated the same 12-task stratified BFCL multi-turn subset (`3` tasks $\times$ `4` categories: `multi_turn_base`, `multi_turn_miss_func`, `multi_turn_miss_param`, `multi_turn_long_context`) using `gemini-3.5-flash-lite` under answer-blind generation/refinement:
+
+| Version | Method & Prompt Additions | Prop Before $\rightarrow$ After | BFCL Before $\rightarrow$ After | `PASS -> FAIL` Regressions | Key Behavioral Change |
+|---|---|---:|---:|---:|---|
+| **V1** | Monotonic v5 loop (`score = (#pass, -fail, -penalty)`), ReAct repair prompt, negation prober, episodic & semantic memory | 32/39 $\rightarrow$ 35/39 (82.1% $\rightarrow$ 89.7%) | 7/12 $\rightarrow$ 6/12 (58.3% $\rightarrow$ 50.0%) | 1 (`long_context_17`) | First monotonic rollback; no holdout slot awareness or mock runtime execution |
+| **V2** | Cross-prompt overhaul across `bfcl_property_test_prompt.txt`, `bfcl_repair_prompt.txt`, `bfcl_category_prompt.txt`, `property_test_prompt.txt` (banned spec-only meta-tests & partial allow-lists; parameter-role rules; calibrated `SPEC_ERROR`) | 32/43 $\rightarrow$ 37/43 (74.4% $\rightarrow$ 86.0%) | 6/12 $\rightarrow$ 4/12 (50.0% $\rightarrow$ 33.3%) | 2 (`miss_func_3`, `long_context_17`) | Empty holdout turn slots (`[]`) caused turn-count false failures (`3 -> 2` turns) |
+| **V3a** (`runs_bfcl_subset12_fresh/`) | `EXPECTED_TURN_COUNT` & `"[follow-up turn]"` holdout slots, `turn_emptied_by_patch`, `extra_penalty` regression gate, lazy `run_mock_execution()` | 36/45 $\rightarrow$ 38/45 (80.0% $\rightarrow$ 84.4%) | 6/12 $\rightarrow$ 4/12 (50.0% $\rightarrow$ 33.3%) | 2 (`miss_func_0`, `long_context_17`) | Eliminated `miss_func_3` collapse; Turn-0 schemas omitted unlocked `sort` (`miss_func_0`); `all_prop_ok_before` bypassed mock-error repair |
+| **V3b** (`runs_bfcl_subset12_v2/`) | `RUNTIME_AVAILABLE_TOOLS` via `involved_classes`, `unlocked_runtime_tool_deleted`, `identifier_corrupted_by_patch`, unconditional adapter check, prefix/identifier prompt guardrails | 33/43 $\rightarrow$ 37/43 (76.7% $\rightarrow$ 86.0%) | **5/12 $\rightarrow$ 5/12** (41.7% $\rightarrow$ 41.7%) | **0** | Eliminated regressions completely; blocked 3 harmful multi-patch edits via `extra_penalty` |
+| **V4** (`runs_bfcl_subset12_v3/`) | **Multi-turn architectural fixes**: (1) `initial_config` $\rightarrow$ final **Mock Environment State Diff**, (2) **Mock Execution Output Trace**, (3) **Online Duplicate-Error Circuit Breaker** during generation, (4) **Closed-Loop Turn Re-Rollout** (`_ReplaySeededHandler`) | 31/39 $\rightarrow$ 32/39 (79.5% $\rightarrow$ 82.1%) | **5/12 $\rightarrow$ 5/12** (41.7% $\rightarrow$ 41.7%) | **0** | Zero regressions; reduced runtime penalties (`base_1` `-1->0`, `long_context_3` `-2->0`, `miss_param_3` `-9->-3`); `miss_func_3` completed all 3 turns on generation |
+| **V5** (`runs_bfcl_subset12_v4/`, apples-to-apples on V4 baselines) | Fixed `_ReplaySeededHandler._query_FC()` `(resp, 0.0)` tuple return; added `analyze_state_diff_issues()` (`unrequested_state_creation`, `unrequested_state_removal`) & targeted `infer_fail_turn()` | **31/39 $\rightarrow$ 35/39** (79.5% $\rightarrow$ **89.7%**) | 5/12 $\rightarrow$ 4/12 (41.7% $\rightarrow$ 33.3%) | 2 (`base_1`, `miss_param_11`) | **First truncated-episode rescue (`FAIL -> PASS`)**: `multi_turn_miss_param_3` recovered 2/3 $\rightarrow$ 3/3 turns via closed-loop re-rollout & passed BFCL; `base_1` re-rollout & `miss_param_11` hashtag content edit regressed |
+| **V5.1** (`runs_bfcl_subset12_v5/`, completed on V4 baselines) | Restricted `should_reroll` (skip when Prop=100% & no `state_issues`/truncation); removed prior `state_diff` hints from `[Recovery Context]`; added `tag_duplicated_into_content` guard (`structural_validator.py` & `bfcl_repair_prompt.txt`) | **31/39 $\rightarrow$ 33/39** (79.5% $\rightarrow$ 84.6%) | **5/12 $\rightarrow$ 5/12** (41.7% $\rightarrow$ 41.7%) | **0** | **Restored 0 regressions**: `base_1` skipped risky re-rollout (`PASS->PASS`), and `tag_duplicated_into_content` blocked `miss_param_11`'s `post_tweet` patch (`PASS->PASS`); cleared `extra_penalty` on `base_10`, `miss_func_1`, `long_context_4`, `miss_param_3` |
+
+---
+
+### B. Multi-Turn Architectural Fixes Implemented in V4
+
+1. **Simulated Environment State Diff (`_diff_mock_instances` in [`agents/refinement_adapters.py`](./agents/refinement_adapters.py))**:
+   - Compares public mock state initialized from `initial_config` against the final `involved_instances` returned by `execute_multi_turn_func_call()` (reporting created/removed/modified files and directories and non-FS object attribute diffs, with zero ground-truth access).
+   - Passed to `BFCLRepairAgent` as `mock_environment_state_diff`, paired with a directive in [`prompts/bfcl_repair_prompt.txt`](./prompts/bfcl_repair_prompt.txt) to prune unrequested mutating calls (`mkdir`, `touch`, etc.) created on inspection-only turns.
+2. **Captured Mock Tool Outputs (`run_mock_execution_with_trace` in [`agents/refinement_adapters.py`](./agents/refinement_adapters.py))**:
+   - Records step-by-step simulated return values (`execution_trace`) alongside error responses and surfaces them to repair via `mock_execution_outputs` so downstream arguments can align with real simulator outputs.
+3. **Online Duplicate-Error Circuit Breaker (`_apply_duplicate_error_circuit_breaker` in [`bfcl_pipeline_runner.py`](./bfcl_pipeline_runner.py))**:
+   - Monitors trailing `role="tool"` responses within the active turn in `_ProgressOpenAIHandler._query_FC()`. When identical tool errors repeat (`>= 2` identical or `>= 3` total errors in one turn), injects a concise schema-grounded guidance note on the latest tool message copy without altering conversation roles or leaking ground truth.
+4. **Closed-Loop Turn Re-Rollout (`_ReplaySeededHandler` & `build_bfcl_rerollout_fn` in [`bfcl_pipeline_runner.py`](./bfcl_pipeline_runner.py))**:
+   - Replays verified prefix turns (`0 .. fail_turn - 1`) deterministically through `bfcl_eval` with synthetic `ChatCompletion` responses (preserving all `missed_function` turn unlocks and `involved_instances` state at zero extra API cost) and runs live inference from `fail_turn` onward when a trajectory truncated or persisted with mock/state errors.
+   - Monotonically gated inside `MonotonicRefinementEngine`: re-rollouts that regress on passing tests or increase `extra_penalty` are automatically rolled back.
+
+---
+
+### C. Detailed `SUBSET_12` V4 Run Outcomes (`runs_bfcl_subset12_v3/`)
+
+| Task ID | Prop Before $\rightarrow$ After | BFCL Before $\rightarrow$ After | Improved | Final Score `(pass, -fail, -penalty)` | Official BFCL Checker Outcome & Exact Cause |
+|---|---|---:|:---:|---|---|
+| `multi_turn_base_3` | 2/2 $\rightarrow$ 2/2 | **PASS $\rightarrow$ PASS** | `False` | `(2, 0, 0)` | `PASS` (`valid=True`) |
+| `multi_turn_base_1` | 3/3 $\rightarrow$ 3/3 | **PASS $\rightarrow$ PASS** | `True` | `(3, 0, -1) -> (3, 0, 0)` | `PASS` (`valid=True`); R2 deleted invalid `mkdir` (`extra_penalty -1 -> 0`) |
+| `multi_turn_base_10` | 3/4 $\rightarrow$ 3/4 | **FAIL $\rightarrow$ FAIL** | `False` | `(3, -1, -6) -> (3, -1, -6)` | `BFCL model response turns do not match the expected trajectory length. (2/5)` |
+| `multi_turn_miss_func_3` | 3/3 $\rightarrow$ 3/3 | **FAIL $\rightarrow$ FAIL** | `False` | `(3, 0, -3) -> (3, 0, -3)` | `multi_turn:instance_state_mismatch: Model instance for GorillaFileSystem does not match the state with ground truth instance. \| diffs=['root']` *(R1 re-rollout rolled back due to property regression)* |
+| `multi_turn_miss_func_0` | 2/4 $\rightarrow$ 2/4 | **FAIL $\rightarrow$ FAIL** | `False` | `(2, -2, -2) -> (2, -2, -2)` | `BFCL model response turns do not match the expected trajectory length. (4/5)` |
+| `multi_turn_miss_func_1` | 3/3 $\rightarrow$ 3/3 | **FAIL $\rightarrow$ FAIL** | `False` | `rounds=0` | `multi_turn:execution_response_mismatch: missing=["{\"result\": \"'log.txt' moved to 'archive/log.txt'\"}"]` |
+| `multi_turn_miss_param_1` | 2/3 $\rightarrow$ 2/3 | **PASS $\rightarrow$ PASS** | `False` | `(2, -1, -1) -> (2, -1, -1)` | `PASS` (`valid=True`) |
+| `multi_turn_miss_param_11` | 1/2 $\rightarrow$ 1/2 | **PASS $\rightarrow$ PASS** | `False` | `(1, -1, -1) -> (1, -1, -1)` | `PASS` (`valid=True`) |
+| `multi_turn_miss_param_3` | 0/2 $\rightarrow$ 0/2 | **FAIL $\rightarrow$ FAIL** | `True` | `(0, -2, -9) -> (0, -2, -3)` | `BFCL model response turns do not match the expected trajectory length. (2/3)` *(Repair reduced runtime/structural penalty `9 -> 3`, but episode remained truncated at `2/3` turns)* |
+| `multi_turn_long_context_3` | 3/4 $\rightarrow$ 4/4 | **PASS $\rightarrow$ PASS** | `True` | `(3, -1, -2) -> (4, 0, 0)` | `PASS` (`valid=True`); R1+R2 deleted failing `cp` calls (`Prop: 3/4 -> 4/4`, `extra_penalty -2 -> 0`) |
+| `multi_turn_long_context_17` | 4/4 $\rightarrow$ 4/4 | **FAIL $\rightarrow$ FAIL** | `False` | `rounds=0` | `multi_turn:execution_response_mismatch: missing=['{"file_content": "Kelly Total Score: 96..."}']` *(Full company report missing exact leading `"Kelly Total Score: 96"` prefix)* |
+| `multi_turn_long_context_4` | 5/5 $\rightarrow$ 5/5 | **FAIL $\rightarrow$ FAIL** | `False` | `(5, 0, -1) -> (5, 0, -1)` | `multi_turn:instance_state_mismatch: Model instance for GorillaFileSystem does not match the state with ground truth instance. \| diffs=['root']` *(R1 re-rollout rolled back due to property regression)* |
+
+### D. Key Takeaways From V4 Verification
+
+1. **Zero regressions maintained (`0 / 5` `PASS -> FAIL`)** across both V3b (`runs_bfcl_subset12_v2/`) and V4 (`runs_bfcl_subset12_v3/`), while cleaning real runtime/structural errors on `multi_turn_base_1`, `multi_turn_long_context_3` (`Prop: 3/4 -> 4/4`, `extra_penalty: -2 -> 0`), and `multi_turn_miss_param_3` (`extra_penalty: -9 -> -3`).
+2. **Remaining multi-turn ceiling**: Even with online circuit breaking, state diffs, and re-rollout active, `gemini-3.5-flash-lite` still hit Turn-1/Turn-3 step limits (`base_10` `2/5`, `miss_func_0` `4/5`, `miss_param_3` `2/3`) when trying multiple file-operation phrasings, and closed-loop re-rollouts on `miss_func_3` and `long_context_4` were safely rejected by the monotonic property-test gate rather than accepted unconditionally.
+3. **Unit & Regression Test Suite**: `.venv/bin/python -m pytest tests/test_refinement_engine.py tests/test_structural_validator.py -v` passed **24 / 24** tests (covering `extra_penalty` rollback, holdout turn preservation, `turn_emptied_by_patch`, `unlocked_runtime_tool_deleted`, `identifier_corrupted_by_patch`, runtime diagnostic surfacing, closed-loop truncated trajectory re-rollout, `analyze_state_diff_issues`, and `infer_fail_turn`).
+
+---
+
+### E. V5 Apples-to-Apples Ablation (`runs_bfcl_subset12_v4/`): Fixing Replay & State-Diff Attribution
+
+Starting from the exact saved V4 Phase-1 `response.json`, `formal_spec.json`, and `property_tests.py` files (`31/39` PropBefore, `5/12` BFCLBefore), we evaluated four targeted fixes in [bfcl_pipeline_runner.py](./bfcl_pipeline_runner.py) and [agents/refinement_adapters.py](./agents/refinement_adapters.py):
+
+1. **Fixed `_ReplaySeededHandler._query_FC()` return tuple**: Returned `(SimpleNamespace(...), 0.0)` instead of a bare `SimpleNamespace`, resolving the `TypeError` that had blocked closed-loop turn re-rollouts on every `fail_turn >= 1` task, and surfaced exceptions instead of silently ignoring them.
+2. **Added `analyze_state_diff_issues()`**: Detected `unrequested_state_creation` (created files/dirs absent from user turn creation verbs, e.g., `touch("list_files.txt")`) and `unrequested_state_removal` (e.g., `rm` destructive workarounds during `miss_func`), routing them into `extra_penalty` and `mock_state_diff_check`.
+3. **Added `infer_fail_turn()`**: Mapped `state_diff` basenames back to the earliest mutating turn rather than defaulting to `fail_turn = 0`.
+
+#### Per-Task V5 Outcomes (`runs_bfcl_subset12_v4/` vs. V4 Baseline)
+
+| Task ID | Prop Before $\rightarrow$ After | BFCL Before $\rightarrow$ After | Score Change `(pass, -fail, -penalty)` | Refinement Action & Exact BFCL Verdict |
+|---|---|---:|---|---|
+| `multi_turn_base_3` | 2/2 $\rightarrow$ 2/2 | **PASS $\rightarrow$ PASS** | `(2, 0, 0)` | `rounds=0` (`PASS`) |
+| `multi_turn_base_1` | 3/3 $\rightarrow$ 3/3 | **PASS $\rightarrow$ FAIL** | `(3, 0, -1) -> (3, 0, 0)` | R1 ran `closed_loop_rerollout(from_turn=1, turns=4)` which cleared `-1` retry penalty but diverged on `GorillaFileSystem` state |
+| `multi_turn_base_10` | 3/4 $\rightarrow$ 3/4 | **FAIL $\rightarrow$ FAIL** | `(3, -1, -8) -> (3, -1, -7)` | R1 re-rollout accepted (`penalty 8 -> 7`), R2 rejected (`7 -> 8`); still truncated at `2/5` turns |
+| `multi_turn_miss_func_3` | 3/3 $\rightarrow$ 3/3 | **FAIL $\rightarrow$ FAIL** | `(3, 0, -4) -> (3, 0, -4)` | `analyze_state_diff_issues` flagged `touch("list_files.txt")`; R1 `delete` rejected (`penalty 4 -> 5`), R2 re-rollout regressed Prop |
+| `multi_turn_miss_func_0` | 2/4 $\rightarrow$ 2/4 | **FAIL $\rightarrow$ FAIL** | `(2, -2, -2) -> (2, -2, -2)` | R1 `closed_loop_rerollout(from_turn=3, turns=5)` recovered `4 -> 5` turns, rejected (`extra_penalty 2 -> 3`) |
+| `multi_turn_miss_func_1` | 3/3 $\rightarrow$ 3/3 | **FAIL $\rightarrow$ FAIL** | `(3, 0, -1) -> (3, 0, 0)` | `analyze_state_diff_issues` flagged Turn-1 `rm("log.txt")`; R1 deleted `rm` (`penalty 1 -> 0`), clearing `execution_response_mismatch` though Turn-1 `cp` still left `GorillaFileSystem` mismatch |
+| `multi_turn_miss_param_1` | 2/3 $\rightarrow$ 3/3 | **PASS $\rightarrow$ PASS** | `(2, -1, -1) -> (3, 0, -1)` | R1 patched `tail` (`Prop: 2/3 -> 3/3`); R2 re-rollout safely blocked; `PASS` |
+| `multi_turn_miss_param_11` | 1/2 $\rightarrow$ 2/2 | **PASS $\rightarrow$ FAIL** | `(1, -1, -1) -> (2, 0, -1)` | R1 moved `#fileshowcase` into `post_tweet(content=...)` to satisfy flawed Prop test (`1/2 -> 2/2`), breaking `TwitterAPI` state |
+| `multi_turn_miss_param_3` | 0/2 $\rightarrow$ **1/2** | **FAIL $\rightarrow$ PASS** | `(0, -2, -11) -> (1, -1, -2)` | **Rescued truncated episode**: R1 `closed_loop_rerollout(from_turn=1, turns=3)` restored Turn 2 + R2 patched 3 `mkdir` args $\rightarrow$ official **`PASS`** |
+| `multi_turn_long_context_3` | 3/4 $\rightarrow$ 4/4 | **PASS $\rightarrow$ PASS** | `(3, -1, -2) -> (4, 0, -1)` | R1+R2 repaired `cp` calls (`Prop: 3/4 -> 4/4`, `PASS`) |
+| `multi_turn_long_context_17` | 4/4 $\rightarrow$ 4/4 | **FAIL $\rightarrow$ FAIL** | `rounds=0` | Missing leading `"Kelly Total Score: 96"` prefix inside `report.txt` (`execution_response_mismatch`) |
+| `multi_turn_long_context_4` | 5/5 $\rightarrow$ 5/5 | **FAIL $\rightarrow$ FAIL** | `(5, 0, -1) -> (5, 0, -1)` | R1 re-rollout rejected (`penalty 1 -> 2`), R2 abstained; `report.txt` content mismatch |
+
+#### Key V5 Findings
+- **Closed-loop turn re-rollout works**: Once the `_ReplaySeededHandler` return tuple bug was fixed, re-rollout successfully rescued `multi_turn_miss_param_3` from a truncated `2/3`-turn failure into a full official BFCL **`PASS`** and pushed `PropAfter` to **35 / 39 (89.7%)** (highest property score across all versions).
+- **Two clear lessons behind the 2 `PASS -> FAIL` flips**:
+  1. On `multi_turn_base_1`, triggering a full-turn `closed_loop_rerollout` solely for a minor self-corrected retry error (`-1`) while static `property_tests` already passed `3/3` is overly aggressive—turn re-rollouts should be restricted to truncated episodes (`len < expected`) or unrecovered multi-turn blockers rather than minor retry penalties on clean-passing turns.
+  2. On `multi_turn_miss_param_11`, the LLM-generated property test (`#fileshowcase` in `content`) overrode `post_tweet(tags=["#fileshowcase"])` despite prompt rules—confirming that payload vs. tag-list conflicts also need a deterministic guard in `structural_validator.py`.
+
+---
+
+### F. V5.1 Non-Regression Fixes (`runs_bfcl_subset12_v5/`): Eliminating Both `PASS -> FAIL` Causes
+
+To eliminate both regressions observed in V5 without losing the `multi_turn_miss_param_3` closed-loop rescue:
+
+1. **Restricted Closed-Loop Re-Rollout & Removed Misleading State Hints** ([`agents/refinement_adapters.py`](./agents/refinement_adapters.py), [`bfcl_pipeline_runner.py`](./bfcl_pipeline_runner.py)):
+   - Restricted `should_reroll` to trigger ONLY when `len(candidate) < expected_turns`, `state_issues` (`unrequested_state_creation` / `unrequested_state_removal`) exist, OR `failed_tests` and `mock_errors` both persist without surgical improvement—never triggering turn replacement solely for a benign retry when static property tests already pass `100%`.
+   - Removed prior-attempt `state_diff` outcome dumps from `[Recovery Context]` and instructed `_ReplaySeededHandler` never to assume actions from the failed attempt already completed.
+2. **Deterministic Tag-Duplication Guard (`tag_duplicated_into_content`)** ([`structural_validator.py`](./structural_validator.py), [`prompts/bfcl_repair_prompt.txt`](./prompts/bfcl_repair_prompt.txt)):
+   - Added `tag_duplicated_into_content` to flag any `modify` patch that copies tag tokens already present in `tags`/`hashtags`/`labels` into `content`/`message`/`body` on an error-free call (blocking the patch via `extra_penalty`), and reinforced the `SPEC_ERROR` rule in `bfcl_repair_prompt.txt`.
+
+#### Completed Live Verification & Per-Task Results (`runs_bfcl_subset12_v5/`)
+
+- **Unit & regression tests** (`.venv/bin/python -m pytest tests/test_refinement_engine.py tests/test_structural_validator.py -v`): **25 / 25 passed** (including `test_tag_duplicated_into_content_flagged`).
+- **Aggregate `SUBSET_12` V5.1 Totals**:
+  - **Generated Property Tests**: `31 / 39` (79.5%) $\rightarrow$ **`33 / 39`** (**84.6%**)
+  - **Official BFCL Unit Checker**: `5 / 12` (41.7%) $\rightarrow$ **`5 / 12`** (**41.7%**)
+  - **Regressions (`PASS -> FAIL`)**: **0 / 5** (eliminated both V5 regressions: `multi_turn_base_1` and `multi_turn_miss_param_11` both stayed **`PASS`**)
+
+| Task ID | Prop Before $\rightarrow$ After | BFCL Before $\rightarrow$ After | Score Change `(pass, -fail, -penalty)` | Refinement Outcome & Official BFCL Checker Note |
+|---|---|---:|---|---|
+| `multi_turn_base_3` | 2/2 $\rightarrow$ 2/2 | **PASS $\rightarrow$ PASS** | `(2, 0, 0)` | `rounds=0` (`PASS`) |
+| `multi_turn_base_1` | 3/3 $\rightarrow$ 3/3 | **PASS $\rightarrow$ PASS** | `(3, 0, -1) -> (3, 0, -1)` | **Regression fixed**: `should_reroll` skipped re-rollout (`NO_OP`), preserving `PASS` |
+| `multi_turn_base_10` | 3/4 $\rightarrow$ 3/4 | **FAIL $\rightarrow$ FAIL** | `(3, -1, -8) -> (3, -1, -6)` | R1 re-rollout reduced `extra_penalty` (`8 -> 6`); episode remained `2/5` turns |
+| `multi_turn_miss_func_3` | 3/3 $\rightarrow$ 3/3 | **FAIL $\rightarrow$ FAIL** | `(3, 0, -4) -> (3, 0, -4)` | R1 re-rollout rolled back on Prop regression; `GorillaFileSystem` mismatch (`diffs=['root']`) |
+| `multi_turn_miss_func_0` | 2/4 $\rightarrow$ 2/4 | **FAIL $\rightarrow$ FAIL** | `(2, -2, -2) -> (2, -2, -2)` | R1 `closed_loop_rerollout(from_turn=3, turns=5)` rejected (`extra_penalty 2 -> 3`); stayed `4/5` turns |
+| `multi_turn_miss_func_1` | 3/3 $\rightarrow$ 3/3 | **FAIL $\rightarrow$ FAIL** | `(3, 0, -1) -> (3, 0, 0)` | R2 deleted Turn-1 `rm` (`extra_penalty 1 -> 0`), clearing `execution_response_mismatch`, while Turn-1 `cp` still differed on `GorillaFileSystem` |
+| `multi_turn_miss_param_1` | 2/3 $\rightarrow$ 3/3 | **PASS $\rightarrow$ PASS** | `(2, -1, -1) -> (3, 0, -1)` | R1 patched `tail` (`Prop: 2/3 -> 3/3`); R2 `NO_OP`; `PASS` |
+| `multi_turn_miss_param_11` | 1/2 $\rightarrow$ 1/2 | **PASS $\rightarrow$ PASS** | `(1, -1, -1) -> (1, -1, 0)` | **Regression fixed**: R1 cleared `-1` penalty; R2 `post_tweet` content patch blocked (`extra_penalty 0 -> 1` via `tag_duplicated_into_content`), preserving **`PASS`** |
+| `multi_turn_miss_param_3` | 0/2 $\rightarrow$ 0/2 | **FAIL $\rightarrow$ FAIL** | `(0, -2, -11) -> (0, -2, -7)` | R1 re-rollout reduced `extra_penalty` (`11 -> 7`), though live Turn-1 retry still stopped at `2/3` turns in this run |
+| `multi_turn_long_context_3` | 3/4 $\rightarrow$ 4/4 | **PASS $\rightarrow$ PASS** | `(3, -1, -2) -> (4, 0, -1)` | R1+R2 repaired `cp` calls (`Prop: 3/4 -> 4/4`, `PASS`) |
+| `multi_turn_long_context_17` | 4/4 $\rightarrow$ 4/4 | **FAIL $\rightarrow$ FAIL** | `rounds=0` | `multi_turn:execution_response_mismatch`: missing leading `"Kelly Total Score: 96..."` in `file_content` |
+| `multi_turn_long_context_4` | 5/5 $\rightarrow$ 5/5 | **FAIL $\rightarrow$ FAIL** | `(5, 0, -1) -> (5, 0, 0)` | R1 deleted failing Turn-0 `find` (`extra_penalty 1 -> 0`); `GorillaFileSystem` mismatch remained |
+
+
+
